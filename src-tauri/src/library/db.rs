@@ -201,7 +201,7 @@ impl Db {
     // ---------- tracks ----------
     pub fn all_tracks(&self) -> rusqlite::Result<Vec<Track>> {
         let c = self.conn.lock();
-        let mut st = c.prepare(TRACK_SELECT)?;
+        let mut st = c.prepare(&format!("{TRACK_SELECT} ORDER BY t.id"))?;
         let rows = st.query_map([], row_to_track)?;
         rows.collect()
     }
@@ -300,7 +300,7 @@ impl Db {
     /// (track_id, played_at) newest first, limited.
     pub fn recent_plays(&self, limit: usize) -> rusqlite::Result<Vec<(i64, i64)>> {
         let c = self.conn.lock();
-        let mut st = c.prepare("SELECT track_id, played_at FROM plays ORDER BY played_at DESC LIMIT ?1")?;
+        let mut st = c.prepare("SELECT track_id, played_at FROM plays ORDER BY played_at DESC, rowid DESC LIMIT ?1")?;
         let rows = st.query_map([limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?;
         rows.collect()
     }

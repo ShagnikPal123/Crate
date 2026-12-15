@@ -3,6 +3,7 @@
   import { api, type Card as HomeCard, type Section } from "../lib/api";
   import { store } from "../lib/state.svelte";
   import { addFolder } from "../lib/actions";
+  import { greeting } from "../lib/greeting";
   import { openMenu, collectionMenu } from "../lib/menus";
   import Card from "../components/Card.svelte";
   import Cover from "../components/Cover.svelte";
@@ -20,8 +21,18 @@
     return () => clearTimeout(timer);
   });
 
-  const hour = new Date().getHours();
-  const greeting = hour < 5 ? "Late night listening" : hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+  // Checked every minute, so it moves on with the day if Home stays open.
+  let greet = $state(greeting());
+  $effect(() => {
+    const clock = setInterval(() => (greet = greeting()), 60_000);
+    return () => clearInterval(clock);
+  });
+
+  /** Groups that have a full page of their own. */
+  const more: Record<string, { label: string; route: "albums" | "artists" }> = {
+    recent: { label: "All albums", route: "albums" },
+    artists: { label: "All artists", route: "artists" },
+  };
 
   function open(c: HomeCard) {
     if (c.kind === "album") store.go({ name: "album", key: c.id });
@@ -67,7 +78,7 @@
 {:else}
   <div class="home">
     <div class="glow" style:--c={store.current?.color ?? "var(--coral)"}></div>
-    <h1 class="greet">{greeting}</h1>
+    <h1 class="greet">{greet}</h1>
 
     <div class="quick">
       <button class="qp" onclick={() => store.go({ name: "liked" })} ondblclick={() => store.playIds(store.liked.map((t) => t.id), 0, "Liked Songs")}>
@@ -100,8 +111,13 @@
 
     {#each sections as s (s.id)}
       <section>
-        <h2 class="section-title">{s.title}</h2>
-        <div class="card-row">
+        <div class="head">
+          <h2 class="section-title">{s.title}</h2>
+          {#if more[s.id]}
+            <button class="more link" onclick={() => store.go({ name: more[s.id].route })}>{more[s.id].label}</button>
+          {/if}
+        </div>
+        <div class="card-grid">
           {#each s.cards as c (c.id)}
             <Card
               title={c.title}
@@ -195,6 +211,16 @@
   }
   section {
     position: relative;
+  }
+  .head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 16px;
+  }
+  .more {
+    color: var(--text-2);
+    font-weight: 600;
   }
 
   .welcome {

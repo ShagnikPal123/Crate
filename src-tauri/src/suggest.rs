@@ -4,7 +4,7 @@ use crate::library::db::Track;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,6 +28,8 @@ pub struct Section {
 }
 
 const DAY: i64 = 86_400;
+/// Most albums or artists a Home group lists; the full lists have their own pages.
+const GROUP_LIMIT: usize = 36;
 
 pub fn album_artist(t: &Track) -> &str {
     if !t.album_artist.is_empty() {
@@ -204,14 +206,16 @@ fn artist_card(name: &str, tracks: &[&Track]) -> Card {
     }
 }
 
+/// The Home groups. The same library, history and day always give the same cards in the same
+/// order, so nothing moves around between reloads. (That is why these maps are sorted.)
 pub fn home(all: &[Track], plays: &[(i64, i64)], now: i64) -> Vec<Section> {
     if all.is_empty() {
         return vec![];
     }
     let mut rng = StdRng::seed_from_u64((now / DAY) as u64);
     let by_id: HashMap<i64, &Track> = all.iter().map(|t| (t.id, t)).collect();
-    let mut albums: HashMap<String, Vec<&Track>> = HashMap::new();
-    let mut artists: HashMap<String, Vec<&Track>> = HashMap::new();
+    let mut albums: BTreeMap<String, Vec<&Track>> = BTreeMap::new();
+    let mut artists: BTreeMap<String, Vec<&Track>> = BTreeMap::new();
     for t in all {
         if !t.album.is_empty() {
             albums.entry(album_key(t)).or_default().push(t);
@@ -247,7 +251,7 @@ pub fn home(all: &[Track], plays: &[(i64, i64)], now: i64) -> Vec<Section> {
         }
     }
     let mut on_repeat: Vec<(i64, usize)> = recent_counts.iter().filter(|(_, c)| **c >= 2).map(|(a, b)| (*a, *b)).collect();
-    on_repeat.sort_by(|a, b| b.1.cmp(&a.1));
+    on_repeat.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     if on_repeat.len() >= 5 {
         let ts: Vec<&Track> = on_repeat.iter().take(30).filter_map(|(id, _)| by_id.get(id).copied()).collect();
         made.push(Card {
@@ -261,7 +265,7 @@ pub fn home(all: &[Track], plays: &[(i64, i64)], now: i64) -> Vec<Section> {
         });
     }
 
-    let mut genres: HashMap<String, Vec<&Track>> = HashMap::new();
+    let mut genres: BTreeMap<String, Vec<&Track>> = BTreeMap::new();
     for t in all {
         if let Some(g) = primary_genre(&t.genre) {
             genres.entry(g).or_default().push(t);
@@ -375,7 +379,7 @@ pub fn home(all: &[Track], plays: &[(i64, i64)], now: i64) -> Vec<Section> {
     // Recently added albums.
     let mut recent: Vec<(&String, i64)> = albums.iter().map(|(k, ts)| (k, ts.iter().map(|t| t.added_at).max().unwrap_or(0))).collect();
     recent.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-    let cards: Vec<Card> = recent.iter().take(10).map(|(k, _)| album_card(k, &albums[*k])).collect();
+    let cards: Vec<Card> = recent.iter().take(GROUP_LIMIT).map(|(k, _)| album_card(k, &albums[*k])).collect();
     if !cards.is_empty() {
         sections.push(Section { id: "recent".into(), title: "Recently added".into(), cards });
     }
@@ -384,7 +388,7 @@ pub fn home(all: &[Track], plays: &[(i64, i64)], now: i64) -> Vec<Section> {
     let mut top: Vec<(&String, i64, usize)> =
         artists.iter().map(|(n, ts)| (n, ts.iter().map(|t| t.plays).sum::<i64>(), ts.len())).collect();
     top.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)).then(a.0.cmp(b.0)));
-    let cards: Vec<Card> = top.iter().take(10).map(|(n, _, _)| artist_card(n, &artists[*n])).collect();
+    let cards: Vec<Card> = top.iter().take(GROUP_LIMIT).map(|(n, _, _)| artist_card(n, &artists[*n])).collect();
     if !cards.is_empty() {
         sections.push(Section { id: "artists".into(), title: "Your top artists".into(), cards });
     }
@@ -474,5 +478,21 @@ mod tests {
         let s = home(&lib, &[], 1_700_000_000);
         assert!(s.iter().any(|s| s.id == "made"));
         assert!(s.iter().any(|s| s.id == "recent"));
+    }
+
+    #[test]
+    fn home_is_the_same_on_every_reload() {
+        // Equal play counts and dates everywhere, so only the tie-breaking decides the order.
+        for genre in ["", "Pop"] {
+            let lib: Vec<Track> = (1..60)
+                .map(|i| Track { added_at: 5, ..t(i, &format!("Artist {}", i % 12), genre, 2000 + (i as i32 % 30)) })
+                .collect();
+            let plays: Vec<(i64, i64)> = (1..60).map(|i| (i, 1_700_000_000 - i)).collect();
+            let cards = || serde_json::to_string(&home(&lib, &plays, 1_700_000_000)).unwrap();
+            let first = cards();
+            for _ in 0..20 {
+                assert_eq!(cards(), first);
+            }
+        }
     }
 }
