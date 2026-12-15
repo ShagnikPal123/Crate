@@ -1,8 +1,9 @@
 // Private Crate: one secret key gates one KV store. public/ is served by Cloudflare and holds no data.
 const MAX_FILE = 25 * 1024 * 1024; // KV's limit per value
 const COOKIE_DAYS = 90;
+const MAX_STATE = 512 * 1024; // likes and playlists made on the site
 const TYPES = { mp3: "audio/mpeg", m4a: "audio/mp4", aac: "audio/aac", flac: "audio/flac", wav: "audio/wav", ogg: "audio/ogg", opus: "audio/ogg", jpg: "image/jpeg", json: "application/json" };
-const FILE = /^(library\.json|songs\/[a-f0-9]{64}\.(mp3|m4a|aac|flac|wav|ogg|opus)|art\/[a-f0-9]{1,64}(_s)?\.jpg)$/;
+const FILE = /^((?:library|lyrics|state)\.json|songs\/[a-f0-9]{64}\.(mp3|m4a|aac|flac|wav|ogg|opus)|art\/[a-f0-9]{1,64}(_s)?\.jpg)$/;
 
 const enc = new TextEncoder();
 const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -26,8 +27,8 @@ async function hasCookie(request, secret) {
 }
 
 async function serve(request, env, key) {
-  // Songs and art are named by their hash, so they never change. library.json does.
-  const fixed = key !== "library.json";
+  // Songs and art are named by their hash, so they never change. The .json files do.
+  const fixed = !key.endsWith(".json");
   const { value, metadata } = await env.MUSIC.getWithMetadata(key, { type: "stream", cacheTtl: fixed ? 86400 : 30 });
   if (!value) return json({ error: "not found" }, 404);
   const size = metadata.size;
@@ -75,7 +76,7 @@ export default {
     }
     if (pathname === "/api/logout" && method === "POST") return json({ ok: true }, 200, { "Set-Cookie": cookie("", 0) });
 
-    // The publish script sends the key itself. A browser cookie can only read.
+    // The publish script sends the key itself. A browser cookie can read, and can only write state.json.
     const auth = request.headers.get("Authorization") || "";
     const owner = auth.startsWith("Bearer ") && (await same(secret, auth.slice(7), secret));
     if (!owner && !(await hasCookie(request, secret))) return json({ error: "locked" }, 401);
@@ -94,8 +95,14 @@ export default {
     const key = pathname.startsWith("/api/file/") ? pathname.slice("/api/file/".length) : "";
     if (!FILE.test(key)) return json({ error: "not found" }, 404);
     if (method === "GET" || method === "HEAD") return serve(request, env, key);
-    if (owner && (method === "PUT" || method === "DELETE")) {
+    const state = key === "state.json" && method === "PUT";
+    if (state || (owner && (method === "PUT" || method === "DELETE"))) {
       const body = method === "PUT" ? await request.arrayBuffer() : null;
+      if (state) {
+        let value = null;
+        if (body.byteLength <= MAX_STATE) try { value = JSON.parse(new TextDecoder().decode(body)); } catch { /* not JSON */ }
+        if (!value || typeof value !== "object" || Array.isArray(value)) return json({ error: "not valid" }, 400);
+      }
       if (body?.byteLength > MAX_FILE) return json({ error: "over 25 MB" }, 413);
       // A full store or a used-up daily allowance throws. Pass the reason on to the publish script.
       try {
