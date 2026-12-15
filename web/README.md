@@ -13,13 +13,12 @@ Listen to your Crate library from a phone or laptop. You host it yourself on Clo
 ```powershell
 npx wrangler@4 login
 npx wrangler@4 deploy
-node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))" | Set-Clipboard
-npx wrangler@4 secret put CRATE_KEY
+node setup.mjs --url https://crate-web.YOURNAME.workers.dev
 ```
 
-The first `deploy` creates your storage, may ask you to pick a `workers.dev` name, then prints your site address. It also writes your storage id into `wrangler.jsonc`; leave that out if you commit. The third command copies a new random key to your clipboard without showing it. Save it in a password manager, then paste it when the fourth command asks.
+The first `deploy` creates your storage, may ask you to pick a `workers.dev` name, then prints your site address. It also writes your storage id into `wrangler.jsonc`; leave that out if you commit. `setup.mjs` copies a new random key to your clipboard, gives it to your site and sends your songs. Save the key in a password manager when it tells you to.
 
-## Send your songs
+## Send new songs later
 
 ```powershell
 $env:CRATE_KEY = Read-Host "Crate key"
@@ -35,7 +34,7 @@ Paste your key when asked. Typing it this way keeps it out of PowerShell's saved
 
 Open `https://crate-web.YOURNAME.workers.dev/#key=YOUR-KEY` once on each device. It stays unlocked for 90 days. On a phone, use "Add to Home Screen". On an iPhone the Home Screen version can ask for the key once more, because it keeps its own login.
 
-That link is a password. Do not post or share it. If it leaks, run `npx wrangler@4 secret put CRATE_KEY` with a new key, which locks every device.
+That link is a password. Do not post or share it. If it leaks, run `node setup.mjs --url https://your-site --new-key`, which locks every device.
 
 ## Limits
 
