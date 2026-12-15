@@ -1,0 +1,424 @@
+//! Audio engine: a decode thread fills a ring buffer that the output callback drains.
+//! Track boundaries are recorded by sample index, so gapless transitions and the exact
+//! playback position are known without stopping the stream.
+
+pub mod eq;
+pub mod output;
+pub mod resample;
+pub mod source;
+pub mod spectrum;
+
+use crossbeam_channel::{unbounded, Receiver, RecvTimeoutError, Sender};
+use output::Shared;
+use parking_lot::Mutex;
+use resample::Converter;
+use source::Source;
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone)]
+struct Boundary {
+    start: u64,
+    id: i64,
+    path: PathBuf,
+    offset: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum EndReason {
+    /// Nothing more to play.
+    Finished,
+    /// Track `id` couldn't be opened.
+    Failed { id: i64, error: String },
+}
+
+/// Supplies the track that should follow `after` (for gapless preloading).
+pub type NextProvider = Arc<dyn Fn(i64) -> Option<(i64, PathBuf)> + Send + Sync>;
+
+enum Ctl {
+    Load { id: i64, path: PathBuf, start: f64 },
+    Seek(f64),
+    Stop,
+    Reconfigure,
+}
+
+struct Inner {
+    boundaries: Mutex<VecDeque<Boundary>>,
+    pushed: AtomicU64,
+    ended: Mutex<Option<EndReason>>,
+    format: Mutex<(u32, usize)>,
+}
+
+pub struct Engine {
+    pub shared: Arc<Shared>,
+    inner: Arc<Inner>,
+    ctl: Sender<Ctl>,
+    provider: Arc<Mutex<Option<NextProvider>>>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Status {
+    pub track_id: Option<i64>,
+    pub position: f64,
+    pub ended: Option<EndReason>,
+}
+
+impl Engine {
+    pub fn new() -> Self {
+        let shared = Arc::new(Shared::default());
+        let (producer, consumer) = rtrb::RingBuffer::<f32>::new(48000 * 2);
+        let consumer = Arc::new(Mutex::new(consumer));
+        let inner = Arc::new(Inner {
+            boundaries: Mutex::new(VecDeque::new()),
+            pushed: AtomicU64::new(0),
+            ended: Mutex::new(None),
+            format: Mutex::new((48000, 2)),
+        });
+        let (ctl, rx) = unbounded();
+        let ctl_change = ctl.clone();
+        let inner_change = inner.clone();
+        let fmt = output::start(
+            shared.clone(),
+            consumer,
+            Box::new(move |rate, ch| {
+                *inner_change.format.lock() = (rate, ch);
+                let _ = ctl_change.send(Ctl::Reconfigure);
+            }),
+        );
+        *inner.format.lock() = fmt;
+        let provider: Arc<Mutex<Option<NextProvider>>> = Arc::new(Mutex::new(None));
+        let (s, i, p) = (shared.clone(), inner.clone(), provider.clone());
+        std::thread::Builder::new()
+            .name("decoder".into())
+            .spawn(move || decode_loop(s, i, p, producer, rx))
+            .expect("spawn decoder");
+        Self { shared, inner, ctl, provider }
+    }
+
+    pub fn set_provider(&self, p: NextProvider) {
+        *self.provider.lock() = Some(p);
+    }
+
+    pub fn load(&self, id: i64, path: PathBuf, start: f64, play: bool) {
+        self.shared.paused.store(!play, Ordering::Relaxed);
+        let _ = self.ctl.send(Ctl::Load { id, path, start });
+    }
+
+    pub fn seek(&self, secs: f64) {
+        let _ = self.ctl.send(Ctl::Seek(secs));
+    }
+
+    pub fn stop(&self) {
+        self.shared.paused.store(true, Ordering::Relaxed);
+        let _ = self.ctl.send(Ctl::Stop);
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.shared.paused.store(paused, Ordering::Relaxed);
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.shared.paused.load(Ordering::Relaxed)
+    }
+
+    pub fn set_volume(&self, v: f32) {
+        self.shared.volume.store(v.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn volume(&self) -> f32 {
+        f32::from_bits(self.shared.volume.load(Ordering::Relaxed))
+    }
+
+    pub fn sample_rate(&self) -> u32 {
+        self.inner.format.lock().0
+    }
+
+    pub fn status(&self) -> Status {
+        let consumed = self.shared.consumed.load(Ordering::Acquire);
+        let (rate, ch) = *self.inner.format.lock();
+        let per_sec = (rate as f64) * (ch as f64);
+        let mut b = self.inner.boundaries.lock();
+        // Drop boundaries that playback has fully moved past.
+        while b.len() > 1 && b[1].start <= consumed {
+            b.pop_front();
+        }
+        let (track_id, position) = match b.front() {
+            Some(f) if f.start <= consumed => (Some(f.id), f.offset + (consumed - f.start) as f64 / per_sec),
+            Some(f) => (Some(f.id), f.offset),
+            None => (None, 0.0),
+        };
+        drop(b);
+        let pushed = self.inner.pushed.load(Ordering::Acquire);
+        let ended = if consumed >= pushed { self.inner.ended.lock().clone() } else { None };
+        Status { track_id, position, ended }
+    }
+
+    pub fn clear_ended(&self) {
+        *self.inner.ended.lock() = None;
+    }
+}
+
+struct Current {
+    id: i64,
+    source: Box<dyn Source>,
+    conv: Converter,
+}
+
+fn open_current(id: i64, path: PathBuf, start: f64, fmt: (u32, usize)) -> Result<Current, String> {
+    let mut source = source::open(&path, fmt.0)?;
+    if start > 0.25 {
+        let _ = source.seek(start);
+    }
+    let conv = Converter::new(source.sample_rate(), source.channels(), fmt.0, fmt.1);
+    Ok(Current { id, source, conv })
+}
+
+struct Decoder {
+    shared: Arc<Shared>,
+    inner: Arc<Inner>,
+    provider: Arc<Mutex<Option<NextProvider>>>,
+    producer: rtrb::Producer<f32>,
+    cur: Option<Current>,
+    buf: Vec<f32>,
+    raw: Vec<f32>,
+    /// The current source hit its end; hand over once `buf` is fully pushed.
+    eof: bool,
+}
+
+impl Decoder {
+    /// Asks the output callback to drop everything buffered and waits until it has.
+    fn flush(&self) {
+        self.shared.flush.store(true, Ordering::Release);
+        let t = Instant::now();
+        while self.shared.flush.load(Ordering::Acquire) && t.elapsed() < Duration::from_millis(300) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // Whatever was pushed has now been played or dropped; keep counters aligned.
+        self.shared.consumed.store(self.inner.pushed.load(Ordering::Acquire), Ordering::Release);
+    }
+
+    fn reset(&mut self) {
+        self.flush();
+        self.buf.clear();
+        self.cur = None;
+        self.eof = false;
+        self.inner.boundaries.lock().clear();
+        *self.inner.ended.lock() = None;
+    }
+
+    fn restart(&mut self, id: i64, path: PathBuf, start: f64) {
+        self.reset();
+        let fmt = *self.inner.format.lock();
+        let pushed = self.inner.pushed.load(Ordering::Acquire);
+        self.inner.boundaries.lock().push_back(Boundary { start: pushed, id, path: path.clone(), offset: start });
+        match open_current(id, path, start, fmt) {
+            Ok(c) => self.cur = Some(c),
+            Err(error) => *self.inner.ended.lock() = Some(EndReason::Failed { id, error }),
+        }
+    }
+
+    /// The boundary that is audible right now, with its current position.
+    fn audible(&self) -> Option<(i64, PathBuf, f64)> {
+        let consumed = self.shared.consumed.load(Ordering::Acquire);
+        let (rate, ch) = *self.inner.format.lock();
+        let b = self.inner.boundaries.lock();
+        b.iter()
+            .rev()
+            .find(|x| x.start <= consumed)
+            .or(b.front())
+            .map(|x| (x.id, x.path.clone(), x.offset + consumed.saturating_sub(x.start) as f64 / (rate as f64 * ch as f64)))
+    }
+
+    fn handle(&mut self, mut cmds: Vec<Ctl>) {
+        // Only the last load/stop matters when the user clicks quickly.
+        if let Some(i) = cmds.iter().rposition(|c| matches!(c, Ctl::Load { .. } | Ctl::Stop)) {
+            cmds.drain(..i);
+        }
+        for c in cmds {
+            match c {
+                Ctl::Load { id, path, start } => self.restart(id, path, start),
+                Ctl::Stop => self.reset(),
+                Ctl::Seek(secs) => {
+                    if let Some((id, path, _)) = self.audible() {
+                        self.restart(id, path, secs);
+                    }
+                }
+                Ctl::Reconfigure => {
+                    if let Some((id, path, pos)) = self.audible() {
+                        self.restart(id, path, pos);
+                    }
+                }
+            }
+        }
+    }
+
+    fn hand_over(&mut self) {
+        self.eof = false;
+        let finished = match self.cur.take() {
+            Some(c) => c.id,
+            None => return,
+        };
+        let next = self.provider.lock().clone().and_then(|p| p(finished));
+        match next {
+            Some((id, path)) => {
+                let fmt = *self.inner.format.lock();
+                let start = self.inner.pushed.load(Ordering::Acquire);
+                match open_current(id, path.clone(), 0.0, fmt) {
+                    Ok(n) => {
+                        self.inner.boundaries.lock().push_back(Boundary { start, id, path, offset: 0.0 });
+                        self.cur = Some(n);
+                    }
+                    Err(error) => *self.inner.ended.lock() = Some(EndReason::Failed { id, error }),
+                }
+            }
+            None => *self.inner.ended.lock() = Some(EndReason::Finished),
+        }
+    }
+
+    fn run(mut self, rx: Receiver<Ctl>) {
+        loop {
+            let mut cmds = Vec::new();
+            if self.cur.is_none() && self.buf.is_empty() {
+                match rx.recv() {
+                    Ok(c) => cmds.push(c),
+                    Err(_) => return,
+                }
+            }
+            cmds.extend(rx.try_iter());
+            if !cmds.is_empty() {
+                self.handle(cmds);
+            }
+
+            if !self.buf.is_empty() {
+                let n = self.producer.slots().min(self.buf.len());
+                if n == 0 {
+                    match rx.recv_timeout(Duration::from_millis(8)) {
+                        Ok(c) => {
+                            let mut v = vec![c];
+                            v.extend(rx.try_iter());
+                            self.handle(v);
+                        }
+                        Err(RecvTimeoutError::Timeout) => {}
+                        Err(RecvTimeoutError::Disconnected) => return,
+                    }
+                    continue;
+                }
+                if let Ok(chunk) = self.producer.write_chunk_uninit(n) {
+                    let written = chunk.fill_from_iter(self.buf.drain(..n));
+                    self.inner.pushed.fetch_add(written as u64, Ordering::AcqRel);
+                }
+                continue;
+            }
+
+            if self.eof {
+                self.hand_over();
+                continue;
+            }
+
+            let Some(c) = self.cur.as_mut() else { continue };
+            self.raw.clear();
+            match c.source.read(&mut self.raw) {
+                Ok(true) => c.conv.push(&self.raw, &mut self.buf),
+                Ok(false) | Err(_) => {
+                    c.conv.flush(&mut self.buf);
+                    self.eof = true;
+                }
+            }
+        }
+    }
+}
+
+fn decode_loop(
+    shared: Arc<Shared>,
+    inner: Arc<Inner>,
+    provider: Arc<Mutex<Option<NextProvider>>>,
+    producer: rtrb::Producer<f32>,
+    rx: Receiver<Ctl>,
+) {
+    Decoder {
+        shared,
+        inner,
+        provider,
+        producer,
+        cur: None,
+        buf: Vec::with_capacity(16384),
+        raw: Vec::with_capacity(16384),
+        eof: false,
+    }
+    .run(rx);
+}
+
+#[cfg(test)]
+mod device_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn lib() -> PathBuf {
+        PathBuf::from(std::env::var("CRATE_TEST_MUSIC").expect("set CRATE_TEST_MUSIC"))
+    }
+
+    fn wait_for(engine: &Engine, secs: f64, mut f: impl FnMut(&Status) -> bool) -> Status {
+        let t0 = Instant::now();
+        loop {
+            let s = engine.status();
+            if f(&s) || t0.elapsed().as_secs_f64() > secs {
+                return s;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Plays real files through the default output device. Run with:
+    /// CRATE_TEST_MUSIC=<dir> cargo test device_smoke -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn device_smoke() {
+        let dir = lib().join("Lumen Fields").join("Night Drive (2023)");
+        let a = dir.join("01 - Neon Avenue.flac");
+        let b = dir.join("03 - Afterglow.mp3");
+        let engine = Engine::new();
+        let b2 = b.clone();
+        engine.set_provider(Arc::new(move |id| if id == 1 { Some((2, b2.clone())) } else { None }));
+        engine.set_volume(0.15);
+
+        // Start 17 s into a 20 s track so the gapless hand-off happens quickly.
+        engine.load(1, a, 17.0, true);
+        let s = wait_for(&engine, 3.0, |s| s.track_id == Some(1) && s.position > 17.3);
+        println!("flac: {:?} rate={}", s, engine.sample_rate());
+        assert_eq!(s.track_id, Some(1));
+        assert!(s.position > 17.3, "position did not advance: {}", s.position);
+
+        let s = wait_for(&engine, 6.0, |s| s.track_id == Some(2));
+        println!("after hand-off: {:?}", s);
+        assert_eq!(s.track_id, Some(2), "gapless hand-off to mp3 did not happen");
+        assert!(s.position < 2.0);
+
+        engine.seek(10.0);
+        let s = wait_for(&engine, 2.0, |s| s.position >= 10.2);
+        println!("after seek: {:?}", s);
+        assert!(s.position >= 10.0 && s.position < 12.0, "seek landed at {}", s.position);
+
+        engine.set_paused(true);
+        std::thread::sleep(Duration::from_millis(300));
+        let p1 = engine.status().position;
+        std::thread::sleep(Duration::from_millis(500));
+        let p2 = engine.status().position;
+        println!("paused: {p1} -> {p2}");
+        assert!((p2 - p1).abs() < 0.05, "position moved while paused");
+        engine.set_paused(false);
+
+        // Opus via FFmpeg and a 96 kHz 24-bit WAV through the resampler.
+        for (id, f) in [(10, "Loose/Velvet Static - Paper Moons.opus"), (11, "Loose/Coral Static - High Tide.wav")] {
+            engine.load(id, lib().join(f), 0.0, true);
+            let s = wait_for(&engine, 4.0, |s| s.track_id == Some(id) && s.position > 0.5);
+            println!("{f}: {:?}", s);
+            assert_eq!(s.track_id, Some(id));
+            assert!(s.position > 0.5, "{f} did not play");
+            assert!(s.ended.is_none(), "{f} failed: {:?}", s.ended);
+        }
+        engine.stop();
+    }
+}

@@ -1,0 +1,48 @@
+[package]
+name = "crate-player"
+version = "0.1.0"
+description = "Crate - a fast local music player"
+edition = "2021"
+
+[lib]
+name = "crate_player_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+symphonia = { version = "0.5.4", features = ["all"] }
+cpal = "0.15.3"
+rubato = "0.16"
+rtrb = "0.3"
+rustfft = "6"
+lofty = "0.22"
+rusqlite = { version = "0.32", features = ["bundled"] }
+walkdir = "2"
+rayon = "1"
+notify = "7"
+notify-debouncer-mini = "0.5"
+ureq = { version = "2.12", features = ["json"] }
+urlencoding = "2"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
+crossbeam-channel = "0.5"
+parking_lot = "0.12"
+rand = "0.8"
+log = "0.4"
+souvlaki = "0.8"
+which = "7"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[profile.dev.package."*"]
+opt-level = 2

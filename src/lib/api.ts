@@ -1,0 +1,109 @@
+import { invoke, convertFileSrc } from "@tauri-apps/api/core";
+
+export interface Track {
+  id: number;
+  path: string;
+  title: string;
+  artist: string;
+  album: string;
+  albumArtist: string;
+  genre: string;
+  year: number | null;
+  trackNo: number | null;
+  discNo: number | null;
+  duration: number;
+  format: string;
+  sampleRate: number | null;
+  bitDepth: number | null;
+  bitrate: number | null;
+  channels: number | null;
+  art: string | null;
+  color: string | null;
+  liked: boolean;
+  likedAt: number | null;
+  addedAt: number;
+  plays: number;
+  lastPlayed: number | null;
+}
+
+export interface Folder { id: number; path: string; tracks: number }
+export interface Playlist { id: number; name: string; trackIds: number[]; createdAt: number; updatedAt: number }
+export type Repeat = "off" | "all" | "one";
+export interface PlayerState {
+  trackId: number | null;
+  position: number;
+  duration: number;
+  playing: boolean;
+  volume: number;
+  muted: boolean;
+  shuffle: boolean;
+  repeat: Repeat;
+}
+export interface Upcoming { id: number; fromUser: boolean }
+export interface QueueView { current: number | null; contextName: string; upcoming: Upcoming[] }
+export interface EqSettings { enabled: boolean; preamp: number; gains: number[] }
+export interface LyricLine { time: number; text: string }
+export interface Lyrics { synced: LyricLine[] | null; plain: string | null; source: string }
+export interface Card {
+  kind: "mix" | "album" | "artist";
+  id: string;
+  title: string;
+  subtitle: string;
+  trackIds: number[];
+  art: string[];
+  color: string | null;
+}
+export interface Section { id: string; title: string; cards: Card[] }
+export interface ScanProgress { scanning: boolean; done: number; total: number; folder: string }
+export interface SystemInfo { ffmpeg: boolean; sampleRate: number; dataDir: string }
+
+export const api = {
+  library: () => invoke<Track[]>("get_library"),
+  folders: () => invoke<Folder[]>("get_folders"),
+  addFolder: (path: string) => invoke<void>("add_folder", { path }),
+  removeFolder: (id: number) => invoke<void>("remove_folder", { id }),
+  rescan: () => invoke<void>("rescan"),
+  importPaths: (paths: string[]) => invoke<number>("import_paths", { paths }),
+  setLiked: (ids: number[], liked: boolean) => invoke<void>("set_liked", { ids, liked }),
+  identifyNow: () => invoke<void>("identify_now"),
+
+  play: (ids: number[], start: number, name: string) => invoke<void>("play_tracks", { ids, start, name }),
+  toggle: () => invoke<void>("toggle_play"),
+  next: () => invoke<void>("next_track"),
+  previous: () => invoke<void>("previous_track"),
+  seek: (secs: number) => invoke<void>("seek", { secs }),
+  setVolume: (volume: number) => invoke<void>("set_volume", { volume }),
+  setMuted: (muted: boolean) => invoke<void>("set_muted", { muted }),
+  setShuffle: (on: boolean) => invoke<void>("set_shuffle", { on }),
+  setRepeat: (mode: Repeat) => invoke<void>("set_repeat", { mode }),
+  playerState: () => invoke<PlayerState>("get_player_state"),
+  queue: () => invoke<QueueView>("get_queue"),
+  addToQueue: (ids: number[], next = false) => invoke<void>("add_to_queue", { ids, next }),
+  jumpQueue: (index: number) => invoke<void>("jump_queue", { index }),
+  removeFromQueue: (index: number) => invoke<void>("remove_from_queue", { index }),
+  eq: () => invoke<EqSettings>("get_eq"),
+  setEq: (settings: EqSettings) => invoke<void>("set_eq", { settings }),
+  spectrum: () => invoke<{ bands: number[]; wave: number[] }>("get_spectrum"),
+
+  playlists: () => invoke<Playlist[]>("get_playlists"),
+  createPlaylist: (name: string, ids: number[] = []) => invoke<number>("create_playlist", { name, ids }),
+  renamePlaylist: (id: number, name: string) => invoke<void>("rename_playlist", { id, name }),
+  deletePlaylist: (id: number) => invoke<void>("delete_playlist", { id }),
+  addToPlaylist: (id: number, ids: number[]) => invoke<void>("add_to_playlist", { id, ids }),
+  setPlaylistTracks: (id: number, ids: number[]) => invoke<void>("set_playlist_tracks", { id, ids }),
+
+  lyrics: (id: number) => invoke<Lyrics>("get_lyrics", { id }),
+  home: () => invoke<Section[]>("get_home"),
+  radio: (id: number) => invoke<number[]>("get_radio", { id }),
+
+  settings: () => invoke<Record<string, string>>("get_settings"),
+  setSetting: (key: string, value: string) => invoke<void>("set_setting", { key, value }),
+  systemInfo: () => invoke<SystemInfo>("system_info"),
+  toggleMini: () => invoke<void>("toggle_mini"),
+  quit: () => invoke<void>("quit_app"),
+};
+
+export function artUrl(hash: string | null | undefined, small = false): string | null {
+  if (!hash) return null;
+  return convertFileSrc(small ? `${hash}_s` : hash, "art");
+}

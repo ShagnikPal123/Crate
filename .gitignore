@@ -1,0 +1,36 @@
+# Dependencies and build output
+node_modules
+dist
+src-tauri/target
+src-tauri/gen
+
+# Machine-specific build settings (e.g. a custom Cargo target dir)
+src-tauri/.cargo/config.toml
+
+# Editor / OS clutter
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+Thumbs.db
+*.log
+
+# Never commit music, cover art or lyrics: Crate reads them from your own folders.
+*.mp3
+*.flac
+*.wav
+*.m4a
+*.aac
+*.alac
+*.ogg
+*.oga
+*.opus
+*.wma
+*.aif
+*.aiff
+*.ape
+*.wv
+*.dsf
+*.dff
+*.mka
+*.lrc

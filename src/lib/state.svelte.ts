@@ -1,0 +1,320 @@
+import { listen } from "@tauri-apps/api/event";
+import { api, type Folder, type PlayerState, type Playlist, type QueueView, type ScanProgress, type Track } from "./api";
+import { norm } from "./format";
+
+export interface Album {
+  key: string;
+  title: string;
+  artist: string;
+  year: number | null;
+  art: string | null;
+  color: string | null;
+  tracks: Track[];
+  addedAt: number;
+  plays: number;
+}
+
+export interface Artist {
+  key: string;
+  name: string;
+  tracks: Track[];
+  albums: Album[];
+  art: string | null;
+  color: string | null;
+  plays: number;
+}
+
+export type Route =
+  | { name: "home" }
+  | { name: "search"; q?: string }
+  | { name: "songs" }
+  | { name: "liked" }
+  | { name: "albums" }
+  | { name: "artists" }
+  | { name: "album"; key: string }
+  | { name: "artist"; key: string }
+  | { name: "playlist"; id: number }
+  | { name: "mix"; title: string; subtitle: string; ids: number[]; art: string[]; color: string | null }
+  | { name: "genre"; genre: string }
+  | { name: "settings" }
+  | { name: "nowplaying" };
+
+export interface MenuItem {
+  label?: string;
+  icon?: string;
+  action?: () => void;
+  submenu?: MenuItem[];
+  danger?: boolean;
+  separator?: boolean;
+  disabled?: boolean;
+  /** Run the action without closing the menu (used by the submenu "Back" item). */
+  keepOpen?: boolean;
+}
+
+export interface Toast {
+  id: number;
+  text: string;
+  kind: "info" | "error";
+}
+
+export function albumKeyOf(t: Track): string {
+  return `${(t.albumArtist || t.artist).toLowerCase()}\u001f${t.album.toLowerCase()}`;
+}
+
+function byDiscTrack(a: Track, b: Track) {
+  return (a.discNo ?? 1) - (b.discNo ?? 1) || (a.trackNo ?? 9999) - (b.trackNo ?? 9999) || a.title.localeCompare(b.title);
+}
+
+class Store {
+  tracks = $state.raw<Track[]>([]);
+  byId = $state.raw(new Map<number, Track>());
+  playlists = $state.raw<Playlist[]>([]);
+  folders = $state.raw<Folder[]>([]);
+  loaded = $state(false);
+
+  player = $state<PlayerState>({
+    trackId: null, position: 0, duration: 0, playing: false, volume: 0.8, muted: false, shuffle: false, repeat: "off",
+  });
+  /** performance.now() when `player.position` was last received, for smooth interpolation. */
+  positionAt = $state(0);
+  /** Ticks every animation frame while playing (driven by App). */
+  now = $state(performance.now());
+  livePos = $derived(
+    Math.min(
+      this.player.duration || Number.MAX_VALUE,
+      this.player.position + (this.player.playing ? Math.max(0, this.now - this.positionAt) / 1000 : 0),
+    ),
+  );
+  queue = $state.raw<QueueView>({ current: null, contextName: "", upcoming: [] });
+
+  route = $state<Route>({ name: "home" });
+  back: Route[] = [];
+  forward: Route[] = [];
+  canBack = $state(false);
+  canForward = $state(false);
+
+  panel = $state<"queue" | "lyrics" | null>(null);
+  eqOpen = $state(false);
+  menu = $state<{ x: number; y: number; items: MenuItem[] } | null>(null);
+  toasts = $state<Toast[]>([]);
+  dialog = $state<{ title: string; value: string; confirm: string; onSubmit: (v: string) => void } | null>(null);
+  scan = $state<ScanProgress>({ scanning: false, done: 0, total: 0, folder: "" });
+  identify = $state<[number, number]>([0, 0]);
+  settings = $state<Record<string, string>>({});
+  dragOver = $state(false);
+  sidebarFilter = $state<"playlists" | "albums" | "artists">("playlists");
+
+  current = $derived(this.player.trackId != null ? this.byId.get(this.player.trackId) ?? null : null);
+
+  albums = $derived.by(() => {
+    const map = new Map<string, Album>();
+    for (const t of this.tracks) {
+      if (!t.album) continue;
+      const k = albumKeyOf(t);
+      let a = map.get(k);
+      if (!a) {
+        a = { key: k, title: t.album, artist: t.albumArtist || t.artist, year: t.year, art: t.art, color: t.color, tracks: [], addedAt: t.addedAt, plays: 0 };
+        map.set(k, a);
+      }
+      a.tracks.push(t);
+      a.art ??= t.art;
+      a.color ??= t.color;
+      a.year ??= t.year;
+      a.addedAt = Math.max(a.addedAt, t.addedAt);
+      a.plays += t.plays;
+    }
+    for (const a of map.values()) a.tracks.sort(byDiscTrack);
+    return map;
+  });
+
+  artists = $derived.by(() => {
+    const map = new Map<string, Artist>();
+    const add = (name: string, t: Track) => {
+      const k = name.toLowerCase();
+      let a = map.get(k);
+      if (!a) {
+        a = { key: k, name, tracks: [], albums: [], art: null, color: null, plays: 0 };
+        map.set(k, a);
+      }
+      a.tracks.push(t);
+      a.art ??= t.art;
+      a.color ??= t.color;
+      a.plays += t.plays;
+    };
+    for (const t of this.tracks) {
+      if (t.artist) add(t.artist, t);
+      if (t.albumArtist && t.albumArtist.toLowerCase() !== t.artist.toLowerCase()) add(t.albumArtist, t);
+    }
+    for (const al of this.albums.values()) {
+      const a = map.get(al.artist.toLowerCase());
+      if (a) a.albums.push(al);
+    }
+    for (const a of map.values()) a.albums.sort((x, y) => (y.year ?? 0) - (x.year ?? 0));
+    return map;
+  });
+
+  liked = $derived(this.tracks.filter((t) => t.liked).sort((a, b) => (b.likedAt ?? 0) - (a.likedAt ?? 0)));
+
+  // ---------------- navigation ----------------
+  go(r: Route) {
+    if (JSON.stringify(r) === JSON.stringify(this.route)) return;
+    this.back.push($state.snapshot(this.route) as Route);
+    this.forward = [];
+    this.route = r;
+    this.syncNav();
+    document.getElementById("main-scroll")?.scrollTo({ top: 0 });
+  }
+  goBack() {
+    const r = this.back.pop();
+    if (!r) return;
+    this.forward.push($state.snapshot(this.route) as Route);
+    this.route = r;
+    this.syncNav();
+  }
+  goForward() {
+    const r = this.forward.pop();
+    if (!r) return;
+    this.back.push($state.snapshot(this.route) as Route);
+    this.route = r;
+    this.syncNav();
+  }
+  private syncNav() {
+    this.canBack = this.back.length > 0;
+    this.canForward = this.forward.length > 0;
+  }
+  goAlbum(t: Track) {
+    if (t.album) this.go({ name: "album", key: albumKeyOf(t) });
+  }
+  goArtist(name: string) {
+    if (name) this.go({ name: "artist", key: name.toLowerCase() });
+  }
+
+  // ---------------- data ----------------
+  async loadLibrary() {
+    const [tracks, playlists, folders] = await Promise.all([api.library(), api.playlists(), api.folders()]);
+    this.tracks = tracks;
+    this.byId = new Map(tracks.map((t) => [t.id, t]));
+    this.playlists = playlists;
+    this.folders = folders;
+    this.loaded = true;
+  }
+  async loadPlaylists() {
+    this.playlists = await api.playlists();
+  }
+
+  toast(text: string, kind: "info" | "error" = "info") {
+    const id = Math.random();
+    this.toasts = [...this.toasts, { id, text, kind }];
+    setTimeout(() => (this.toasts = this.toasts.filter((t) => t.id !== id)), kind === "error" ? 6000 : 2800);
+  }
+
+  async setLiked(ids: number[], liked: boolean) {
+    // Optimistic update, then reconcile with the library-changed event.
+    const now = Date.now() / 1000;
+    this.tracks = this.tracks.map((t) => (ids.includes(t.id) ? { ...t, liked, likedAt: liked ? now : null } : t));
+    this.byId = new Map(this.tracks.map((t) => [t.id, t]));
+    await api.setLiked(ids, liked);
+    this.toast(liked ? (ids.length > 1 ? `Added ${ids.length} songs to Liked Songs` : "Added to Liked Songs") : "Removed from Liked Songs");
+  }
+
+  async playIds(ids: number[], start = 0, name = "") {
+    if (!ids.length) return;
+    await api.play(ids, start, name);
+  }
+
+  async startRadio(t: Track) {
+    const ids = await api.radio(t.id);
+    await api.play(ids, 0, `${t.title} Radio`);
+    this.toast(`Playing ${t.title} Radio`);
+  }
+
+  ask(title: string, value: string, confirm: string, onSubmit: (v: string) => void) {
+    this.dialog = { title, value, confirm, onSubmit };
+  }
+
+  async newPlaylist(ids: number[] = []) {
+    const n = this.playlists.length + 1;
+    this.ask("Create playlist", `My Playlist #${n}`, "Create", async (name) => {
+      const id = await api.createPlaylist(name.trim() || `My Playlist #${n}`, ids);
+      await this.loadPlaylists();
+      this.go({ name: "playlist", id });
+      if (ids.length) this.toast(`Added to ${name}`);
+    });
+  }
+
+  async addToPlaylist(pid: number, ids: number[]) {
+    await api.addToPlaylist(pid, ids);
+    await this.loadPlaylists();
+    const p = this.playlists.find((p) => p.id === pid);
+    this.toast(`Added to ${p?.name ?? "playlist"}`);
+  }
+
+  search(q: string) {
+    const terms = norm(q).split(/\s+/).filter(Boolean);
+    if (!terms.length) return { tracks: [] as Track[], albums: [] as Album[], artists: [] as Artist[] };
+    const score = (fields: string[]): number => {
+      let s = 0;
+      for (const term of terms) {
+        let best = 0;
+        for (let i = 0; i < fields.length; i++) {
+          const f = fields[i];
+          const w = i === 0 ? 3 : 1;
+          if (f.startsWith(term)) best = Math.max(best, 4 * w);
+          else if (f.includes(" " + term)) best = Math.max(best, 3 * w);
+          else if (f.includes(term)) best = Math.max(best, 1 * w);
+        }
+        if (!best) return 0;
+        s += best;
+      }
+      return s;
+    };
+    const tracks = this.tracks
+      .map((t) => [score([norm(t.title), norm(t.artist), norm(t.album)]) + Math.min(t.plays, 20) * 0.05, t] as const)
+      .filter(([s]) => s > 0)
+      .sort((a, b) => b[0] - a[0])
+      .slice(0, 100)
+      .map(([, t]) => t);
+    const albums = [...this.albums.values()]
+      .map((a) => [score([norm(a.title), norm(a.artist)]), a] as const)
+      .filter(([s]) => s > 0)
+      .sort((a, b) => b[0] - a[0])
+      .slice(0, 20)
+      .map(([, a]) => a);
+    const artists = [...this.artists.values()]
+      .map((a) => [score([norm(a.name)]), a] as const)
+      .filter(([s]) => s > 0)
+      .sort((a, b) => b[0] - a[0] || b[1].tracks.length - a[1].tracks.length)
+      .slice(0, 20)
+      .map(([, a]) => a);
+    return { tracks, albums, artists };
+  }
+
+  // ---------------- events ----------------
+  async init() {
+    await Promise.all([
+      this.loadLibrary(),
+      api.playerState().then((s) => this.setPlayer(s)),
+      api.queue().then((q) => (this.queue = q)),
+      api.settings().then((s) => (this.settings = s)),
+    ]);
+    applyTheme(this.settings.theme);
+    listen<PlayerState>("player-state", (e) => this.setPlayer(e.payload));
+    listen<QueueView>("queue-changed", (e) => (this.queue = e.payload));
+    listen("library-changed", () => this.loadLibrary());
+    listen<ScanProgress>("scan-progress", (e) => (this.scan = e.payload));
+    listen<[number, number]>("identify-progress", (e) => (this.identify = e.payload));
+    listen<string>("player-error", (e) => this.toast(e.payload, "error"));
+  }
+
+  setPlayer(s: PlayerState) {
+    this.player = s;
+    this.positionAt = performance.now();
+  }
+}
+
+export function applyTheme(theme: string | undefined) {
+  const t = theme === "light" || theme === "dark" ? theme : "system";
+  document.documentElement.dataset.theme = t;
+}
+
+export const store = new Store();
