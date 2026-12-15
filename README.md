@@ -7,7 +7,7 @@ Point Crate at a folder (or drop one onto the window). It finds every song, work
 ## Features
 
 - **Plays almost anything:** MP3, FLAC, WAV, AAC/M4A, ALAC, OGG Vorbis and AIFF built in. Opus, WMA, APE, WavPack and more work when FFmpeg is installed.
-- **Sound quality:** a Rust audio engine with 32-bit float output, gapless playback, high-quality resampling only when the device needs it, and a 10-band equalizer with presets.
+- **Sound quality:** a Rust audio engine with 32-bit float output, gapless playback, high-quality resampling only when the device needs it, and a 10-band equalizer with presets. Pick the speakers or headphones to play through from the player bar or Settings.
 - **Knows your music:** reads tags and embedded art, falls back to folder images and smart filename parsing ("Artist - Title (Official Video)" → *Artist*, *Title*), and can look up missing info and covers from the free MusicBrainz and Cover Art Archive databases.
 - **Suggestions from your own library:** daily mixes, "Because you listened to…", song radio and rediscoveries, all built only from songs you have.
 - **Synced lyrics** from `.lrc` files, embedded tags or LRCLIB, with click-to-seek.

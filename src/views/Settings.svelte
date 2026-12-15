@@ -1,8 +1,9 @@
 <script lang="ts">
   import { api, type SystemInfo } from "../lib/api";
-  import { store, applyTheme } from "../lib/state.svelte";
+  import { store, applyMotion, applyTheme } from "../lib/state.svelte";
   import { addFolder } from "../lib/actions";
   import { plural } from "../lib/format";
+  import { outputIcon } from "../lib/menus";
   import Icon from "../components/Icon.svelte";
 
   let info = $state<SystemInfo | null>(null);
@@ -11,10 +12,20 @@
     api.folders().then((f) => (store.folders = f));
   });
 
+  // Keep the list right while it is on screen, as devices come and go.
+  $effect(() => {
+    store.loadOutputs();
+    const timer = setInterval(() => store.loadOutputs(), 3000);
+    return () => clearInterval(timer);
+  });
+  const out = $derived(store.outputs);
+  const missing = $derived(out.selected && !out.devices.includes(out.selected) ? out.selected : null);
+
   async function set(key: string, value: string) {
     store.settings[key] = value;
     await api.setSetting(key, value);
     if (key === "theme") applyTheme(value);
+    if (key === "motion") applyMotion(value);
   }
 
   async function removeFolder(id: number, path: string) {
@@ -26,10 +37,35 @@
   const online = $derived(store.settings.online_lookup !== "0");
   const tray = $derived(store.settings.close_to_tray === "1");
   const theme = $derived(store.settings.theme ?? "system");
+  const motion = $derived(store.settings.motion ?? "system");
 </script>
 
 <div class="view-pad settings">
   <h1>Settings</h1>
+
+  <section>
+    <h2 id="output-title">Play through</h2>
+    <div class="outputs" role="radiogroup" aria-labelledby="output-title">
+      <button role="radio" aria-checked={out.selected == null} class:on={out.selected == null} onclick={() => store.setOutput(null)}>
+        <Icon name="speaker" size={18} />
+        <span class="fmeta">
+          <span class="path">System default</span>
+          <span class="sub ellipsis">{out.default ?? "No output found"}</span>
+        </span>
+        {#if out.selected == null}<Icon name="check" size={18} />{/if}
+      </button>
+      {#each out.devices as d (d)}
+        <button role="radio" aria-checked={out.selected === d} class:on={out.selected === d} onclick={() => store.setOutput(d)}>
+          <Icon name={outputIcon(d)} size={18} />
+          <span class="fmeta path ellipsis">{d}</span>
+          {#if out.selected === d}<Icon name="check" size={18} />{/if}
+        </button>
+      {/each}
+    </div>
+    {#if missing}
+      <p class="desc missing">{missing} isn't connected, so Crate is using {out.active ?? "the default output"}. It switches back when you reconnect it.</p>
+    {/if}
+  </section>
 
   <section>
     <h2>Music folders</h2>
@@ -78,6 +114,12 @@
         <button role="radio" aria-checked={theme === k} class:on={theme === k} onclick={() => set("theme", k)}>{l}</button>
       {/each}
     </div>
+    <div class="label motion" id="motion-label">Animations</div>
+    <div class="seg" role="radiogroup" aria-labelledby="motion-label">
+      {#each [["system", "Match Windows"], ["on", "On"], ["off", "Off"]] as [k, l]}
+        <button role="radio" aria-checked={motion === k} class:on={motion === k} onclick={() => set("motion", k)}>{l}</button>
+      {/each}
+    </div>
   </section>
 
   <section>
@@ -94,7 +136,7 @@
   <section>
     <h2>Audio</h2>
     <dl>
-      <dt>Output</dt>
+      <dt>Quality</dt>
       <dd>{info ? `${(info.sampleRate / 1000).toFixed(1)} kHz, 32-bit float, resampled with a high-quality sinc filter only when needed` : "…"}</dd>
       <dt>Extra formats</dt>
       <dd>
@@ -156,6 +198,41 @@
     font-size: 13px;
     line-height: 1.55;
     margin: 0 0 12px;
+  }
+  .outputs {
+    border-radius: var(--radius-m);
+    background: var(--bg-2);
+    overflow: hidden;
+  }
+  .outputs button {
+    width: 100%;
+    min-height: 48px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 14px;
+    text-align: left;
+    color: var(--text-2);
+    transition: background var(--dur-fast);
+  }
+  .outputs button + button {
+    border-top: 1px solid var(--sep);
+  }
+  .outputs button:hover {
+    background: var(--hover);
+  }
+  .outputs button:focus-visible {
+    outline-offset: -2px;
+  }
+  .outputs button.on,
+  .outputs .on .path {
+    color: var(--accent);
+  }
+  .outputs .fmeta > span {
+    display: block;
+  }
+  .missing {
+    margin: 10px 0 0;
   }
   .folders {
     list-style: none;
@@ -236,6 +313,9 @@
   }
   input[role="switch"]:checked::after {
     transform: translateX(16px);
+  }
+  .motion {
+    margin-top: 16px;
   }
   .seg {
     display: inline-flex;

@@ -8,7 +8,7 @@ pub mod resample;
 pub mod source;
 pub mod spectrum;
 
-use crossbeam_channel::{unbounded, Receiver, RecvTimeoutError, Sender};
+use crossbeam_channel::{bounded, unbounded, Receiver, RecvTimeoutError, Sender};
 use output::Shared;
 use parking_lot::Mutex;
 use resample::Converter;
@@ -42,7 +42,8 @@ enum Ctl {
     Load { id: i64, path: PathBuf, start: f64 },
     Seek(f64),
     Stop,
-    Reconfigure,
+    /// The output now runs at this (rate, channels).
+    Reconfigure(u32, usize),
 }
 
 struct Inner {
@@ -56,6 +57,7 @@ pub struct Engine {
     pub shared: Arc<Shared>,
     inner: Arc<Inner>,
     ctl: Sender<Ctl>,
+    wake: Sender<output::Wake>,
     provider: Arc<Mutex<Option<NextProvider>>>,
 }
 
@@ -67,7 +69,8 @@ pub struct Status {
 }
 
 impl Engine {
-    pub fn new() -> Self {
+    /// `output` is the name of the output to play through; `None` follows the system default.
+    pub fn new(output: Option<String>) -> Self {
         let shared = Arc::new(Shared::default());
         let (producer, consumer) = rtrb::RingBuffer::<f32>::new(48000 * 2);
         let consumer = Arc::new(Mutex::new(consumer));
@@ -79,13 +82,12 @@ impl Engine {
         });
         let (ctl, rx) = unbounded();
         let ctl_change = ctl.clone();
-        let inner_change = inner.clone();
-        let fmt = output::start(
+        let (fmt, wake) = output::start(
             shared.clone(),
             consumer,
+            output,
             Box::new(move |rate, ch| {
-                *inner_change.format.lock() = (rate, ch);
-                let _ = ctl_change.send(Ctl::Reconfigure);
+                let _ = ctl_change.send(Ctl::Reconfigure(rate, ch));
             }),
         );
         *inner.format.lock() = fmt;
@@ -95,11 +97,19 @@ impl Engine {
             .name("decoder".into())
             .spawn(move || decode_loop(s, i, p, producer, rx))
             .expect("spawn decoder");
-        Self { shared, inner, ctl, provider }
+        Self { shared, inner, ctl, wake, provider }
     }
 
     pub fn set_provider(&self, p: NextProvider) {
         *self.provider.lock() = Some(p);
+    }
+
+    /// Moves playback to another output without losing the place in the song. On failure the
+    /// previous output keeps playing.
+    pub fn select_output(&self, output: Option<String>) -> Result<(), String> {
+        let (tx, rx) = bounded(1);
+        let _ = self.wake.send(output::Wake::Select(output, tx));
+        rx.recv_timeout(Duration::from_secs(8)).map_err(|_| "the audio device is not responding".to_string())?
     }
 
     pub fn load(&self, id: i64, path: PathBuf, start: f64, play: bool) {
@@ -235,7 +245,11 @@ impl Decoder {
     fn handle(&mut self, mut cmds: Vec<Ctl>) {
         // Only the last load/stop matters when the user clicks quickly.
         if let Some(i) = cmds.iter().rposition(|c| matches!(c, Ctl::Load { .. } | Ctl::Stop)) {
-            cmds.drain(..i);
+            for skipped in cmds.drain(..i) {
+                if let Ctl::Reconfigure(rate, ch) = skipped {
+                    *self.inner.format.lock() = (rate, ch);
+                }
+            }
         }
         for c in cmds {
             match c {
@@ -246,8 +260,11 @@ impl Decoder {
                         self.restart(id, path, secs);
                     }
                 }
-                Ctl::Reconfigure => {
-                    if let Some((id, path, pos)) = self.audible() {
+                Ctl::Reconfigure(rate, ch) => {
+                    // Work out the position before the format changes: it counts samples.
+                    let at = self.audible();
+                    *self.inner.format.lock() = (rate, ch);
+                    if let Some((id, path, pos)) = at {
                         self.restart(id, path, pos);
                     }
                 }
@@ -379,7 +396,7 @@ mod device_tests {
         let dir = lib().join("Lumen Fields").join("Night Drive (2023)");
         let a = dir.join("01 - Neon Avenue.flac");
         let b = dir.join("03 - Afterglow.mp3");
-        let engine = Engine::new();
+        let engine = Engine::new(None);
         let b2 = b.clone();
         engine.set_provider(Arc::new(move |id| if id == 1 { Some((2, b2.clone())) } else { None }));
         engine.set_volume(0.15);
@@ -419,6 +436,38 @@ mod device_tests {
             assert!(s.position > 0.5, "{f} did not play");
             assert!(s.ended.is_none(), "{f} failed: {:?}", s.ended);
         }
+        engine.stop();
+    }
+
+    /// Plays through every connected output in turn and back to the default. Run with:
+    /// CRATE_TEST_MUSIC=<dir> cargo test output_switching -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn output_switching() {
+        let file = lib().join("Lumen Fields").join("Night Drive (2023)").join("01 - Neon Avenue.flac");
+        let engine = Engine::new(Some("Not a real device".into()));
+        engine.set_volume(0.0);
+        let default = output::default_name();
+        assert_eq!(*engine.shared.output.lock(), default, "a missing output should fall back to the default");
+        engine.load(1, file, 0.0, true);
+        wait_for(&engine, 3.0, |s| s.position > 0.5);
+
+        assert!(engine.select_output(Some("Not a real device".into())).is_err());
+        assert_eq!(*engine.shared.output.lock(), default, "a failed switch should keep the old output");
+
+        for name in output::output_names() {
+            let before = engine.status().position;
+            let result = engine.select_output(Some(name.clone()));
+            std::thread::sleep(Duration::from_millis(900));
+            let s = engine.status();
+            println!("{name}: {result:?} rate={} {before:.2} -> {:.2}", engine.sample_rate(), s.position);
+            if result.is_ok() {
+                assert_eq!(engine.shared.output.lock().as_deref(), Some(name.as_str()));
+                assert!(s.position > before && s.position < before + 2.5, "lost its place on {name}");
+            }
+        }
+        engine.select_output(None).unwrap();
+        assert_eq!(*engine.shared.output.lock(), default);
         engine.stop();
     }
 }

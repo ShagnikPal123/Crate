@@ -46,8 +46,8 @@
 <div class="titlebar" data-tauri-drag-region>
   <div class="left" data-tauri-drag-region>
     <button class="icon-btn" aria-label="Crate menu" title="Menu" onclick={appMenu}><Icon name="more" size={20} /></button>
-    <button class="icon-btn" aria-label="Back" title="Back (Alt+←)" disabled={!store.canBack} onclick={() => store.goBack()}><Icon name="back" size={18} /></button>
-    <button class="icon-btn" aria-label="Forward" title="Forward (Alt+→)" disabled={!store.canForward} onclick={() => store.goForward()}><Icon name="forward" size={18} /></button>
+    <button class="icon-btn nudge-left" aria-label="Back" title="Back (Alt+←)" disabled={!store.canBack} onclick={() => store.goBack()}><Icon name="back" size={18} /></button>
+    <button class="icon-btn nudge-right" aria-label="Forward" title="Forward (Alt+→)" disabled={!store.canForward} onclick={() => store.goForward()}><Icon name="forward" size={18} /></button>
   </div>
 
   <div class="center" data-tauri-drag-region>
@@ -70,7 +70,7 @@
   </div>
 
   <div class="right" data-tauri-drag-region>
-    <button class="icon-btn" aria-label="Settings" title="Settings" onclick={() => store.go({ name: "settings" })}><Icon name="settings" size={18} /></button>
+    <button class="icon-btn gear" class:on={store.route.name === "settings"} aria-label="Settings" title="Settings" onclick={() => store.go({ name: "settings" })}><Icon name="settings" size={18} /></button>
     <div class="win">
       <button aria-label="Minimize" onclick={() => win.minimize()}><Icon name="minimize" size={16} /></button>
       <button aria-label="Maximize" onclick={() => win.toggleMaximize()}><Icon name="maximize" size={14} /></button>
@@ -80,6 +80,27 @@
 </div>
 
 <style>
+  .gear :global(svg),
+  .nudge-left :global(svg),
+  .nudge-right :global(svg) {
+    transition: transform 500ms var(--ease-out);
+  }
+  /* The gear leans in on hover, turns as Settings opens and turns back when you leave. */
+  .gear:hover :global(svg) {
+    transform: rotate(60deg);
+  }
+  .gear.on :global(svg) {
+    transform: rotate(180deg);
+  }
+  .gear.on:hover :global(svg) {
+    transform: rotate(240deg);
+  }
+  .nudge-left:hover :global(svg) {
+    transform: translateX(-2px);
+  }
+  .nudge-right:hover :global(svg) {
+    transform: translateX(2px);
+  }
   .titlebar {
     height: 56px;
     display: grid;

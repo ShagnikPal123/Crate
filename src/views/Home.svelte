@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { api, type Card as HomeCard, type Section } from "../lib/api";
   import { store } from "../lib/state.svelte";
   import { addFolder } from "../lib/actions";
@@ -13,7 +14,10 @@
   $effect(() => {
     store.tracks; // reload when the library changes (debounced)
     clearTimeout(timer);
-    timer = setTimeout(() => api.home().then((s) => (sections = s)), sections.length ? 800 : 0);
+    // Untracked: reading `sections` here would make every reload trigger the next one.
+    const wait = untrack(() => sections.length) ? 800 : 0;
+    timer = setTimeout(() => api.home().then((s) => (sections = s)), wait);
+    return () => clearTimeout(timer);
   });
 
   const hour = new Date().getHours();

@@ -1,6 +1,7 @@
 //! Commands the UI calls. Kept thin: they delegate to the library and player.
 
 use crate::audio::eq::EqSettings;
+use crate::audio::output;
 use crate::audio::spectrum::Spectrum;
 use crate::library::db::{now, Folder, Playlist, Track};
 use crate::library::ScanJob;
@@ -265,6 +266,35 @@ pub fn set_setting(s: State<AppState>, key: String, value: String) {
     if key == "online_lookup" && value != "0" {
         let _ = s.identify_tx.send(());
     }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Outputs {
+    devices: Vec<String>,
+    /// What Windows uses by default.
+    default: Option<String>,
+    /// The saved choice; `None` follows the default.
+    selected: Option<String>,
+    /// What is playing right now. Differs from `selected` while that device is unplugged.
+    active: Option<String>,
+}
+
+#[tauri::command(async)]
+pub fn get_outputs(s: State<AppState>) -> Outputs {
+    Outputs {
+        devices: output::output_names(),
+        default: output::default_name(),
+        selected: s.lib.db.setting("output_device").filter(|v| !v.is_empty()),
+        active: s.player.engine.shared.output.lock().clone(),
+    }
+}
+
+#[tauri::command(async)]
+pub fn set_output(s: State<AppState>, device: Option<String>) -> R<()> {
+    s.player.engine.select_output(device.clone())?;
+    s.lib.db.set_setting("output_device", &device.unwrap_or_default());
+    Ok(())
 }
 
 #[derive(Serialize)]

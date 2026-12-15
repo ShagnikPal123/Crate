@@ -1,7 +1,7 @@
 <script lang="ts">
   import { api, type Repeat } from "../lib/api";
   import { store } from "../lib/state.svelte";
-  import { openMenu, openMenuAt, playlistPicker, trackMenu } from "../lib/menus";
+  import { openMenu, openMenuAt, outputIcon, outputPicker, playlistPicker, trackMenu } from "../lib/menus";
   import { quality, time, isHiRes } from "../lib/format";
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
@@ -133,6 +133,19 @@
         <Icon name="eq" size={18} />
       </button>
     {/if}
+    {#if !mini}
+      <!-- The list is refreshed as the pointer arrives, so it is current by the time of the click. -->
+      <button
+        class="icon-btn"
+        aria-label="Audio output: {store.outputs.active ?? 'none'}"
+        title="Playing on {store.outputs.active ?? 'no output'}"
+        onpointerenter={() => store.loadOutputs()}
+        onfocus={() => store.loadOutputs()}
+        onclick={(e) => openMenuAt(e.currentTarget, outputPicker())}
+      >
+        <Icon name={outputIcon(store.outputs.active)} size={18} />
+      </button>
+    {/if}
     <div class="volume" onwheel={wheelVolume}>
       <button class="icon-btn" aria-label={store.player.muted ? "Unmute" : "Mute"} title="Mute" onclick={() => api.setMuted(!store.player.muted)}>
         <Icon name={volIcon} size={18} />
@@ -161,7 +174,7 @@
     position: relative;
     height: 76px;
     display: grid;
-    grid-template-columns: minmax(180px, 1fr) minmax(320px, 2fr) minmax(180px, 1fr);
+    grid-template-columns: minmax(0, 1fr) minmax(260px, 1.35fr) minmax(0, 1fr);
     align-items: center;
     gap: 16px;
     padding: 0 12px;
@@ -209,6 +222,14 @@
   }
   .like.on {
     color: var(--accent);
+  }
+  .like.on :global(svg) {
+    animation: pop 380ms var(--ease-spring);
+  }
+  @keyframes pop {
+    from {
+      transform: scale(0.6);
+    }
   }
   .center {
     display: flex;
@@ -271,6 +292,10 @@
     gap: 2px;
     min-width: 0;
   }
+  .right .icon-btn,
+  .left .icon-btn {
+    flex-shrink: 0;
+  }
   .quality {
     font-size: 10px;
     font-weight: 700;
@@ -289,10 +314,24 @@
     display: flex;
     align-items: center;
     gap: 4px;
+    min-width: 0;
   }
   .vol-slider {
+    flex: 0 1 96px;
     width: 96px;
+    min-width: 40px;
     display: flex;
+  }
+  /* Narrow windows: the buttons stay, the badge and then the slider give way. */
+  @media (max-width: 1240px) {
+    .bar:not(.mini) .quality {
+      display: none;
+    }
+  }
+  @media (max-width: 1060px) {
+    .bar:not(.mini) .vol-slider {
+      display: none;
+    }
   }
 
   /* Mini player: art, title and transport only. */

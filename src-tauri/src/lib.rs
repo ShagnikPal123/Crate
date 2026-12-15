@@ -287,6 +287,8 @@ pub fn run() {
             commands::get_settings,
             commands::set_setting,
             commands::system_info,
+            commands::get_outputs,
+            commands::set_output,
             commands::toggle_mini,
             commands::quit_app,
         ])

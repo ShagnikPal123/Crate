@@ -52,7 +52,7 @@ pub struct Player {
 
 impl Player {
     pub fn new(lib: Arc<Library>, app: AppHandle) -> Arc<Self> {
-        let engine = Engine::new();
+        let engine = Engine::new(lib.db.setting("output_device").filter(|v| !v.is_empty()));
         let queue = Arc::new(Mutex::new(Queue::default()));
         let (q, l) = (queue.clone(), lib.clone());
         engine.set_provider(Arc::new(move |after| {

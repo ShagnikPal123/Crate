@@ -55,6 +55,15 @@ export interface Card {
 }
 export interface Section { id: string; title: string; cards: Card[] }
 export interface ScanProgress { scanning: boolean; done: number; total: number; folder: string }
+export interface Outputs {
+  devices: string[];
+  /** What Windows uses by default. */
+  default: string | null;
+  /** The saved choice; null follows the default. */
+  selected: string | null;
+  /** What is playing right now. */
+  active: string | null;
+}
 export interface SystemInfo { ffmpeg: boolean; sampleRate: number; dataDir: string }
 
 export const api = {
@@ -99,6 +108,8 @@ export const api = {
   settings: () => invoke<Record<string, string>>("get_settings"),
   setSetting: (key: string, value: string) => invoke<void>("set_setting", { key, value }),
   systemInfo: () => invoke<SystemInfo>("system_info"),
+  outputs: () => invoke<Outputs>("get_outputs"),
+  setOutput: (device: string | null) => invoke<void>("set_output", { device }),
   toggleMini: () => invoke<void>("toggle_mini"),
   quit: () => invoke<void>("quit_app"),
 };

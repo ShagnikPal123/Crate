@@ -1,5 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
-import { api, type Folder, type PlayerState, type Playlist, type QueueView, type ScanProgress, type Track } from "./api";
+import { api, type Folder, type Outputs, type PlayerState, type Playlist, type QueueView, type ScanProgress, type Track } from "./api";
 import { norm } from "./format";
 
 export interface Album {
@@ -92,16 +92,20 @@ class Store {
   forward: Route[] = [];
   canBack = $state(false);
   canForward = $state(false);
+  /** Which way the last navigation went, so pages slide in from that side. */
+  navDir: 1 | -1 = 1;
 
   panel = $state<"queue" | "lyrics" | null>(null);
   eqOpen = $state(false);
-  menu = $state<{ x: number; y: number; items: MenuItem[] } | null>(null);
+  /** With `up`, the menu sits above `y` instead of below it. */
+  menu = $state<{ x: number; y: number; items: MenuItem[]; up?: boolean } | null>(null);
   toasts = $state<Toast[]>([]);
   dialog = $state<{ title: string; value: string; confirm: string; onSubmit: (v: string) => void } | null>(null);
   scan = $state<ScanProgress>({ scanning: false, done: 0, total: 0, folder: "" });
   identify = $state<[number, number]>([0, 0]);
   settings = $state<Record<string, string>>({});
   dragOver = $state(false);
+  outputs = $state.raw<Outputs>({ devices: [], default: null, selected: null, active: null });
   sidebarFilter = $state<"playlists" | "albums" | "artists">("playlists");
 
   current = $derived(this.player.trackId != null ? this.byId.get(this.player.trackId) ?? null : null);
@@ -160,6 +164,7 @@ class Store {
     if (JSON.stringify(r) === JSON.stringify(this.route)) return;
     this.back.push($state.snapshot(this.route) as Route);
     this.forward = [];
+    this.navDir = 1;
     this.route = r;
     this.syncNav();
     document.getElementById("main-scroll")?.scrollTo({ top: 0 });
@@ -168,6 +173,7 @@ class Store {
     const r = this.back.pop();
     if (!r) return;
     this.forward.push($state.snapshot(this.route) as Route);
+    this.navDir = -1;
     this.route = r;
     this.syncNav();
   }
@@ -175,6 +181,7 @@ class Store {
     const r = this.forward.pop();
     if (!r) return;
     this.back.push($state.snapshot(this.route) as Route);
+    this.navDir = 1;
     this.route = r;
     this.syncNav();
   }
@@ -197,6 +204,19 @@ class Store {
     this.playlists = playlists;
     this.folders = folders;
     this.loaded = true;
+  }
+  async loadOutputs() {
+    this.outputs = await api.outputs();
+  }
+  async setOutput(device: string | null) {
+    try {
+      await api.setOutput(device);
+      await this.loadOutputs();
+      this.toast(`Playing on ${this.outputs.active ?? "your default output"}`);
+    } catch (e) {
+      this.toast(`Couldn't switch: ${e}`, "error");
+      await this.loadOutputs();
+    }
   }
   async loadPlaylists() {
     this.playlists = await api.playlists();
@@ -296,8 +316,10 @@ class Store {
       api.playerState().then((s) => this.setPlayer(s)),
       api.queue().then((q) => (this.queue = q)),
       api.settings().then((s) => (this.settings = s)),
+      this.loadOutputs().catch(() => {}),
     ]);
     applyTheme(this.settings.theme);
+    applyMotion(this.settings.motion);
     listen<PlayerState>("player-state", (e) => this.setPlayer(e.payload));
     listen<QueueView>("queue-changed", (e) => (this.queue = e.payload));
     listen("library-changed", () => this.loadLibrary());
@@ -315,6 +337,20 @@ class Store {
 export function applyTheme(theme: string | undefined) {
   const t = theme === "light" || theme === "dark" ? theme : "system";
   document.documentElement.dataset.theme = t;
+}
+
+const windowsCalm = window.matchMedia("(prefers-reduced-motion: reduce)");
+let motionSetting: string | undefined;
+
+/** "on" and "off" win; anything else follows the Windows "Animation effects" setting. */
+export function applyMotion(setting: string | undefined) {
+  motionSetting = setting;
+  document.documentElement.dataset.motion = animationsOn() ? "on" : "off";
+}
+windowsCalm.addEventListener("change", () => applyMotion(motionSetting));
+
+export function animationsOn(): boolean {
+  return motionSetting === "on" || (motionSetting !== "off" && !windowsCalm.matches);
 }
 
 export const store = new Store();

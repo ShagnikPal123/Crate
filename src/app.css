@@ -270,7 +270,8 @@ h3 {
   letter-spacing: -0.02em;
 }
 
-@media (prefers-reduced-motion: reduce) {
+/* Set by applyMotion: Crate's own Animations setting, or the Windows one. */
+:root[data-motion="off"] {
   *,
   *::before,
   *::after {

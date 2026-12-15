@@ -25,10 +25,26 @@ export function playlistPicker(ids: number[]): MenuItem[] {
   ];
 }
 
-/** Opens a menu anchored under an element, e.g. a ⋯ or + button. */
+/** Headphones or speaker, going by the device's name. */
+export function outputIcon(name: string | null): string {
+  return /head|ear|buds|airpods/i.test(name ?? "") ? "headphones" : "speaker";
+}
+
+/** Every audio output, one click each, with a tick on the current choice. */
+export function outputPicker(): MenuItem[] {
+  const o = store.outputs;
+  return [
+    { label: "System default", icon: o.selected == null ? "check" : "speaker", action: () => store.setOutput(null) },
+    { separator: true },
+    ...o.devices.map((d) => ({ label: d, icon: o.selected === d ? "check" : outputIcon(d), action: () => store.setOutput(d) })),
+  ];
+}
+
+/** Opens a menu next to an element: below it, or above it in the lower half of the window, e.g. a ⋯ or + button. */
 export function openMenuAt(el: HTMLElement, items: MenuItem[]) {
   const r = el.getBoundingClientRect();
-  store.menu = { x: r.left, y: r.bottom + 4, items };
+  const up = r.top > window.innerHeight / 2;
+  store.menu = { x: r.left, y: up ? r.top - 8 : r.bottom + 4, items, up };
 }
 
 /** Context menu for one or more selected tracks. */

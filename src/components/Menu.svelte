@@ -15,13 +15,14 @@
   $effect(() => {
     const m = store.menu;
     if (!m || !el) return;
-    const r = el.getBoundingClientRect();
+    // offsetWidth/Height ignore the opening animation's scale.
+    const [w, h] = [el.offsetWidth, el.offsetHeight];
     pos = {
-      x: Math.max(8, Math.min(m.x, window.innerWidth - r.width - 8)),
-      y: Math.max(8, Math.min(m.y, window.innerHeight - r.height - 8)),
+      x: Math.max(8, Math.min(m.x, window.innerWidth - w - 8)),
+      y: Math.max(8, Math.min(m.up ? m.y - h : m.y, window.innerHeight - h - 8)),
     };
-    subUp = pos.y + r.height / 2 > window.innerHeight / 2;
-    subLeft = pos.x + r.width * 2 > window.innerWidth;
+    subUp = pos.y + h / 2 > window.innerHeight / 2;
+    subLeft = pos.x + w * 2 > window.innerWidth;
     el.querySelector<HTMLButtonElement>("button")?.focus();
   });
 
@@ -72,7 +73,7 @@
 
 {#if store.menu}
   <div class="scrim" role="presentation" onpointerdown={() => (store.menu = null)} oncontextmenu={(e) => { e.preventDefault(); store.menu = null; }}></div>
-  <div class="menu" role="menu" bind:this={el} style:left="{pos.x}px" style:top="{pos.y}px">
+  <div class="menu" class:rise={store.menu.up} role="menu" bind:this={el} style:left="{pos.x}px" style:top="{pos.y}px">
     {#each store.menu.items as item, i}
       {#if item.separator}
         <div class="sep"></div>
@@ -128,6 +129,9 @@
     box-shadow: var(--shadow);
     animation: pop 140ms var(--ease-out);
     transform-origin: top left;
+  }
+  .rise {
+    transform-origin: bottom left;
   }
   .sub {
     position: absolute;

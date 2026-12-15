@@ -170,9 +170,17 @@
     flex-direction: column;
     min-height: 0;
     overflow: hidden;
+    animation: panel-in 260ms var(--ease-out);
+  }
+  @keyframes panel-in {
+    from {
+      opacity: 0;
+      transform: translateX(24px);
+    }
   }
   .panel.big {
     background: none;
+    animation: none;
   }
   .tabs {
     display: flex;

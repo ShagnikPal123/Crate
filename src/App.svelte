@@ -1,7 +1,7 @@
 <script lang="ts">
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { api } from "./lib/api";
-  import { store } from "./lib/state.svelte";
+  import { animationsOn, store } from "./lib/state.svelte";
   import Titlebar from "./components/Titlebar.svelte";
   import Sidebar from "./components/Sidebar.svelte";
   import PlayerBar from "./components/PlayerBar.svelte";
@@ -123,6 +123,22 @@
   }
 
   const r = $derived(store.route);
+
+  // Each page fades and slides in from the side you are heading towards. Typing in search
+  // changes the route but not the page, so it doesn't replay.
+  let page = $state<HTMLDivElement>();
+  const pageId = $derived.by(() => {
+    const { q: _, ...rest } = r as { q?: string };
+    return JSON.stringify(rest);
+  });
+  $effect(() => {
+    pageId;
+    if (!animationsOn()) return;
+    page?.animate(
+      [{ opacity: 0, transform: `translateX(${store.navDir * 22}px)` }, { opacity: 1, transform: "none" }],
+      { duration: 280, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+    );
+  });
   const tint = $derived(store.current?.color ?? null);
 </script>
 
@@ -136,6 +152,7 @@
     <div class="titlebar-area"><Titlebar bind:this={titlebar} /></div>
     <Sidebar />
     <main id="main-scroll" class="main" class:np={r.name === "nowplaying"} aria-live="off">
+      <div class="page" bind:this={page}>
       {#if r.name === "home"}<Home />
       {:else if r.name === "search"}<Search q={r.q ?? ""} />
       {:else if r.name === "songs"}<Songs />
@@ -150,6 +167,7 @@
       {:else if r.name === "settings"}<Settings />
       {:else if r.name === "nowplaying"}<NowPlaying />
       {/if}
+      </div>
     </main>
     {#if store.panel}<RightPanel />{/if}
     <div class="player-area"><PlayerBar /></div>
@@ -226,6 +244,9 @@
     overflow-x: hidden;
     min-width: 0;
     scroll-behavior: auto;
+  }
+  .page {
+    height: 100%;
   }
   .drop-overlay {
     position: fixed;

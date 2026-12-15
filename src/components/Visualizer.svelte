@@ -1,11 +1,11 @@
 <script lang="ts">
   import { api } from "../lib/api";
-  import { store } from "../lib/state.svelte";
+  import { animationsOn, store } from "../lib/state.svelte";
 
   let { mode = "bars" }: { mode?: "bars" | "wave" } = $props();
 
   let canvas = $state<HTMLCanvasElement>();
-  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const reduced = !animationsOn();
 
   $effect(() => {
     if (!canvas) return;
@@ -91,7 +91,7 @@
 </script>
 
 <canvas bind:this={canvas} aria-hidden="true"></canvas>
-{#if reduced}<p class="note">The visualizer is off because your system asks for reduced motion.</p>{/if}
+{#if reduced}<p class="note">The visualizer is off because animations are off. Turn them on in Settings.</p>{/if}
 
 <style>
   canvas {
