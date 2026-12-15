@@ -203,7 +203,8 @@
   <Dialog />
 {/if}
 <Menu />
-<Toasts />
+<!-- Too big for the mini window, where the buttons themselves show what changed. -->
+{#if !isMini}<Toasts />{/if}
 
 <style>
   .shell {
