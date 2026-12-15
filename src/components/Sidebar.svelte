@@ -203,6 +203,15 @@
     gap: 6px;
     padding: 4px 16px 8px;
   }
+  @media (max-width: 1100px) {
+    .chips {
+      gap: 4px;
+      padding-inline: 10px;
+    }
+    .chips :global(.pill) {
+      padding: 0 9px;
+    }
+  }
   .filter {
     margin: 0 12px 4px;
     display: flex;
@@ -219,6 +228,7 @@
   }
   .filter input {
     flex: 1;
+    min-width: 0;
     border: 0;
     background: none;
     outline: none;

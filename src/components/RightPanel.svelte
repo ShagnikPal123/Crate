@@ -289,7 +289,7 @@
     transform-origin: left center;
   }
   .big .line {
-    font-size: 30px;
+    font-size: clamp(20px, 3.8cqw, 30px);
     padding: 8px 0;
   }
   .line.past {

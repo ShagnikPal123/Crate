@@ -122,6 +122,22 @@
     if (e.button === 4) store.goForward();
   }
 
+  // Scroll bars stay hidden and only show while you scroll. This listens to the wheel rather
+  // than to scrolling, because the lyrics scroll on their own.
+  const scrolling = new Map<Element, ReturnType<typeof setTimeout>>();
+  function onWheel(e: WheelEvent) {
+    let el = e.target instanceof Element ? e.target : null;
+    while (el && !(el.scrollHeight > el.clientHeight && getComputedStyle(el).overflowY === "auto")) el = el.parentElement;
+    if (!el) return;
+    const bar = el;
+    bar.classList.add("scrolling");
+    clearTimeout(scrolling.get(bar));
+    scrolling.set(bar, setTimeout(() => {
+      bar.classList.remove("scrolling");
+      scrolling.delete(bar);
+    }, 900));
+  }
+
   const r = $derived(store.route);
 
   // Each page fades and slides in from the side you are heading towards. Typing in search
@@ -143,7 +159,7 @@
 </script>
 
 <svelte:window onkeydown={onKey} onmouseup={onMouse} />
-<svelte:document oncontextmenu={(e) => { if (!(e.target as HTMLElement).closest("input,textarea")) e.preventDefault(); }} />
+<svelte:document onwheel={onWheel} oncontextmenu={(e) => { if (!(e.target as HTMLElement).closest("input,textarea")) e.preventDefault(); }} />
 
 {#if isMini}
   <Mini />
@@ -193,7 +209,8 @@
   .shell {
     height: 100vh;
     display: grid;
-    grid-template-columns: minmax(240px, 300px) 1fr;
+    --side: clamp(216px, 22vw, 300px);
+    grid-template-columns: var(--side) minmax(0, 1fr);
     grid-template-rows: 56px 1fr 76px;
     grid-template-areas:
       "title title"
@@ -205,7 +222,7 @@
     overflow: hidden;
   }
   .shell.with-panel {
-    grid-template-columns: minmax(240px, 300px) 1fr minmax(280px, 340px);
+    grid-template-columns: var(--side) minmax(0, 1fr) clamp(250px, 24vw, 340px);
     grid-template-areas:
       "title title title"
       "side main panel"
@@ -238,6 +255,9 @@
   .main {
     grid-area: main;
     position: relative;
+    /* Pages size themselves to this space (@container page), not to the window, so they
+       still fit when the queue or lyrics panel is open. */
+    container: page / size;
     background: var(--bg-1);
     border-radius: var(--radius-l);
     overflow-y: auto;

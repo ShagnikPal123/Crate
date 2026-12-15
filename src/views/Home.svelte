@@ -159,7 +159,7 @@
   .quick {
     position: relative;
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr));
     gap: 8px;
     margin-bottom: 18px;
   }
@@ -211,6 +211,11 @@
   }
   section {
     position: relative;
+  }
+  @container page (max-width: 620px) {
+    .home {
+      padding: 12px 18px 32px;
+    }
   }
   .head {
     display: flex;

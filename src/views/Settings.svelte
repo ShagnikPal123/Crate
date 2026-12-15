@@ -337,7 +337,7 @@
   }
   dl {
     display: grid;
-    grid-template-columns: 160px 1fr;
+    grid-template-columns: minmax(90px, 160px) minmax(0, 1fr);
     gap: 10px 16px;
     margin: 0;
     font-size: 13px;

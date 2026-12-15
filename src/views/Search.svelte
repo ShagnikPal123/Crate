@@ -121,7 +121,7 @@
   .genres,
   .tiles {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
     gap: 16px;
   }
   .tiles {
@@ -165,12 +165,12 @@
   }
   .top-grid {
     display: grid;
-    grid-template-columns: minmax(280px, 2fr) 3fr;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
     gap: 24px;
   }
-  @media (max-width: 1050px) {
+  @container page (max-width: 720px) {
     .top-grid {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
     }
   }
   .top {

@@ -59,8 +59,9 @@
   let width = $state(1200);
   const albumCol = $derived(showAlbum && width >= 620);
   const addedCol = $derived(showAdded && width >= 820);
+  const tight = $derived(width < 480);
   const cols = $derived(
-    ["40px", "minmax(200px, 4fr)", albumCol ? "minmax(120px, 3fr)" : null, addedCol ? "minmax(100px, 1.6fr)" : null, "128px"]
+    [tight ? "24px" : "40px", "minmax(0, 4fr)", albumCol ? "minmax(0, 3fr)" : null, addedCol ? "minmax(0, 1.6fr)" : null, tight ? "104px" : "128px"]
       .filter(Boolean)
       .join(" "),
   );
@@ -84,10 +85,11 @@
     if (!scroller) return;
     const onScroll = () => requestAnimationFrame(measure);
     scroller.addEventListener("scroll", onScroll, { passive: true });
-    window.addEventListener("resize", onScroll);
+    const resized = new ResizeObserver(onScroll);
+    resized.observe(scroller);
     return () => {
       scroller.removeEventListener("scroll", onScroll);
-      window.removeEventListener("resize", onScroll);
+      resized.disconnect();
     };
   });
 
@@ -174,7 +176,7 @@
   const playingId = $derived(store.player.trackId);
 </script>
 
-<div class="tracklist" bind:clientWidth={width} role="grid" aria-label={contextName} aria-rowcount={rows.length} tabindex="0" onkeydown={key}>
+<div class="tracklist" class:tight bind:clientWidth={width} role="grid" aria-label={contextName} aria-rowcount={rows.length} tabindex="0" onkeydown={key}>
   <div class="head" style:grid-template-columns={cols} role="row">
     <button class="c num" role="columnheader" onclick={() => setSort("default")} aria-label="Sort by original order">#</button>
     <button class="c" role="columnheader" onclick={() => setSort("title")}>
@@ -336,6 +338,17 @@
   }
   .c {
     min-width: 0;
+  }
+  .tight .head,
+  .tight .row {
+    gap: 10px;
+    padding: 0 8px;
+  }
+  .tight .end {
+    gap: 8px;
+  }
+  .tight .head .end {
+    padding-right: 40px;
   }
   .num {
     text-align: center;

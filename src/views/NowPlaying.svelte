@@ -44,11 +44,14 @@
 <style>
   .np {
     position: relative;
-    min-height: 100%;
+    /* Exactly as tall as the space it has, so it never scrolls unless the window is tiny. */
+    height: 100%;
+    min-height: 340px;
     display: grid;
-    grid-template-columns: minmax(280px, 0.9fr) 1.1fr;
-    gap: 48px;
-    padding: 48px 48px 32px;
+    grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+    grid-template-rows: minmax(0, 1fr);
+    gap: clamp(20px, 4cqw, 48px);
+    padding: clamp(16px, 5cqh, 48px) clamp(18px, 4cqw, 48px) clamp(14px, 4cqh, 32px);
     isolation: isolate;
     overflow: hidden;
   }
@@ -66,11 +69,14 @@
     display: flex;
     flex-direction: column;
     justify-content: center;
-    gap: 28px;
+    gap: clamp(14px, 3cqh, 28px);
     min-width: 0;
+    min-height: 0;
   }
   .art {
-    width: min(100%, 440px);
+    /* Leaves room below for the title, artist, album and quality. */
+    width: min(100%, 440px, max(96px, 100cqh - 250px));
+    flex-shrink: 0;
     border-radius: 14px;
     box-shadow: 0 30px 80px rgba(0, 0, 0, 0.5);
     transform: scale(0.94);
@@ -83,7 +89,7 @@
     min-width: 0;
   }
   h1 {
-    font-size: 34px;
+    font-size: clamp(22px, 3.6cqw, 34px);
     font-weight: 800;
     letter-spacing: -0.025em;
     margin-bottom: 6px;
@@ -110,7 +116,6 @@
     flex-direction: column;
     min-height: 0;
     min-width: 0;
-    height: calc(100vh - 56px - 76px - 16px - 80px);
   }
   .seg {
     align-self: flex-start;
@@ -143,17 +148,36 @@
   .stage :global(.panel) {
     flex: 1;
   }
-  @media (max-width: 1100px) {
+  /* Too narrow for two columns: the song becomes a strip along the top. */
+  @container page (max-width: 680px) {
     .np {
-      grid-template-columns: 1fr;
-      gap: 24px;
-      padding: 32px;
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: auto minmax(0, 1fr);
+      gap: clamp(12px, 3cqh, 22px);
+    }
+    .left {
+      flex-direction: row;
+      align-items: center;
+      justify-content: flex-start;
+      gap: 18px;
     }
     .art {
-      width: 240px;
+      width: clamp(72px, 20cqh, 150px);
     }
-    .right {
-      height: 420px;
+    .meta {
+      flex: 1;
+    }
+    h1 {
+      font-size: 22px;
+    }
+    .artist {
+      font-size: 15px;
+    }
+    .q {
+      margin-top: 6px;
+    }
+    .seg {
+      margin-bottom: 10px;
     }
   }
 </style>

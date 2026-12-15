@@ -92,9 +92,21 @@
     align-items: center;
     gap: 6px;
   }
-  @media (max-width: 1100px) {
+  @container page (max-width: 760px) {
+    .hdr {
+      padding: 48px 24px 22px;
+    }
     .cover {
       width: 168px;
+    }
+  }
+  @container page (max-width: 540px) {
+    .hdr {
+      gap: 16px;
+      padding: 28px 18px 18px;
+    }
+    .cover {
+      width: 112px;
     }
   }
 </style>

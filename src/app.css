@@ -148,17 +148,20 @@ a {
   border-radius: 4px;
 }
 
+/* Thin, and invisible until you scroll (see onWheel in App) or point at it. */
 ::-webkit-scrollbar {
-  width: 12px;
-  height: 12px;
+  width: 6px;
+  height: 0;
 }
 ::-webkit-scrollbar-thumb {
   background: transparent;
-  border: 3px solid transparent;
+  border: 1px solid transparent;
   background-clip: padding-box;
   border-radius: 8px;
 }
-*:hover::-webkit-scrollbar-thumb {
+.scrolling::-webkit-scrollbar-thumb,
+::-webkit-scrollbar-thumb:hover,
+::-webkit-scrollbar-thumb:active {
   background-color: rgba(127, 127, 127, 0.35);
 }
 ::-webkit-scrollbar-track {
@@ -288,7 +291,8 @@ h3 {
 .actions-row {
   display: flex;
   align-items: center;
-  gap: 18px;
+  flex-wrap: wrap;
+  gap: 12px 18px;
   padding: 24px 28px;
 }
 .actions-row .icon-btn {
@@ -319,6 +323,18 @@ h3 {
   column-gap: 4px;
   row-gap: 0;
   margin: 0 -10px;
+}
+@container page (max-width: 620px) {
+  .card-grid,
+  .card-row {
+    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  }
+  .view-pad {
+    padding: 12px 18px 32px;
+  }
+  .actions-row {
+    padding: 18px;
+  }
 }
 .empty-state {
   display: grid;
