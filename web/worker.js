@@ -23,7 +23,11 @@ const cookie = (value, age) => `crate=${value}; Max-Age=${age}; Path=/; HttpOnly
 
 async function hasCookie(request, secret) {
   const m = /(?:^|;\s*)crate=(\d+)\.([a-f0-9]{64})/.exec(request.headers.get("Cookie") || "");
-  return !!m && Number(m[1]) > Date.now() && (await same(secret, m[2], await hmac(secret, m[1])));
+  return !!m && Number(m[1]) > Date.now() && (await same(secret, m[2], await hmac(secret, m[1]))) ? Number(m[1]) : 0;
+}
+async function newCookie(secret) {
+  const exp = String(Date.now() + COOKIE_DAYS * 864e5);
+  return cookie(`${exp}.${await hmac(secret, exp)}`, COOKIE_DAYS * 86400);
 }
 
 async function serve(request, env, key) {
@@ -71,15 +75,15 @@ export default {
     if (pathname === "/api/login" && method === "POST") {
       const body = await request.json().catch(() => null);
       if (typeof body?.key !== "string" || !(await same(secret, body.key, secret))) return json({ error: "wrong key" }, 401);
-      const exp = String(Date.now() + COOKIE_DAYS * 864e5);
-      return json({ ok: true }, 200, { "Set-Cookie": cookie(`${exp}.${await hmac(secret, exp)}`, COOKIE_DAYS * 86400) });
+      return json({ ok: true }, 200, { "Set-Cookie": await newCookie(secret) });
     }
     if (pathname === "/api/logout" && method === "POST") return json({ ok: true }, 200, { "Set-Cookie": cookie("", 0) });
 
     // The publish script sends the key itself. A browser cookie can read, and can only write state.json.
     const auth = request.headers.get("Authorization") || "";
     const owner = auth.startsWith("Bearer ") && (await same(secret, auth.slice(7), secret));
-    if (!owner && !(await hasCookie(request, secret))) return json({ error: "locked" }, 401);
+    const until = owner ? 0 : await hasCookie(request, secret);
+    if (!owner && !until) return json({ error: "locked" }, 401);
 
     if (pathname === "/api/files" && method === "GET" && owner) {
       const files = [];
@@ -94,7 +98,12 @@ export default {
 
     const key = pathname.startsWith("/api/file/") ? pathname.slice("/api/file/".length) : "";
     if (!FILE.test(key)) return json({ error: "not found" }, 404);
-    if (method === "GET" || method === "HEAD") return serve(request, env, key);
+    if (method === "GET" || method === "HEAD") {
+      const res = await serve(request, env, key);
+      // Opening Crate starts the 90 days over, so a device you use never asks for the key again.
+      if (until && key === "library.json" && until - Date.now() < (COOKIE_DAYS - 1) * 864e5) res.headers.append("Set-Cookie", await newCookie(secret));
+      return res;
+    }
     const state = key === "state.json" && method === "PUT";
     if (state || (owner && (method === "PUT" || method === "DELETE"))) {
       const body = method === "PUT" ? await request.arrayBuffer() : null;

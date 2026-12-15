@@ -2,7 +2,7 @@
 
 Listen to your Crate library from a phone or laptop. You host it yourself on Cloudflare, so your songs and your key stay yours. Nobody else's copy can see them.
 
-It has Home with mixes, search, albums, artists, playlists, Liked Songs, a queue, synced lyrics with English translations, a visualizer, shuffle, repeat and playback speed.
+It has Home with mixes, search, albums, artists, playlists, Liked Songs, a queue you can reorder, synced lyrics with English translations, a visualizer, shuffle, repeat and playback speed.
 
 ## You need
 
@@ -25,6 +25,14 @@ The first `deploy` creates your storage, may ask you to pick a `workers.dev` nam
 
 ## Send new songs later
 
+**From the desktop app:** open Settings, find **Your phone**, and enter your site's address and key once. Windows keeps the key in its own password store. After that:
+
+- New songs are sent by themselves when you add them or press **Rescan all**. You can turn that off.
+- **Send to phone** in All Songs or Settings sends right away.
+- Songs you delete on your phone move to your PC's Recycle Bin within a few minutes, while Crate is open.
+
+**From a terminal:**
+
 ```powershell
 cd web
 node publish.mjs --url https://crate-web.YOURNAME.workers.dev
@@ -42,14 +50,17 @@ After you download a newer Crate, run `npx wrangler@4 deploy` from the `web` fol
 
 ## Listen
 
-Open your site address and paste your key once on each device. It stays unlocked for 90 days.
+Open your site address and paste your key once on each device. It stays unlocked until you have not opened it for 90 days.
 
-**On an iPhone:** open the site in Safari, tap Share, then **Add to Home Screen**. Open Crate from its new icon and paste the key once more, because the Home Screen version keeps its own login.
+**On an iPhone:** open the site in Safari, tap Share, then **Add to Home Screen**, and leave **Open as Web App** on. Open Crate from its new icon and paste the key once more, because the Home Screen version keeps its own login.
 
 - Music keeps playing when you lock the phone or switch apps. Play, pause, next and previous work from the lock screen, Control Center, AirPods and other headsets.
 - Sound goes wherever your phone is playing: AirPods, Bluetooth, a speaker or the phone itself. The output button opens Apple's own list.
-- **Gestures:** swipe between Home, Search and Library, and swipe right on an album or playlist to go back. Swipe the player, its bar, the lyrics or the visualizer to change songs. Swipe a song right to queue it, or hold it for its menu. Pull the bar up to open the player and pull down to close it. In the queue, swipe left to remove a song. Pull a page down to check for new songs.
+- **Gestures:** swipe between Home, Search and Library, and swipe right on an album or playlist to go back. Swipe the player, its bar, the lyrics or the visualizer to change songs. Swipe a song right to add it to the priority queue or left to remove or delete it, or hold it for its menu. Pull the bar up to open the player and pull down to close it. In the queue, swipe right for priority, left to remove, and drag the lines to move a song. Pull a page down to check for new songs.
 - Likes and playlists you make on the phone are saved to your site and show up on your other devices there. They do not change the desktop app.
+- Tap repeat to repeat the list or the song. Hold it to choose how many times the song repeats.
+- Crate notices what you add, finish, repeat and skip, and plays songs you enjoy a bit more often in mixes and after a list ends. This is kept on your site and your devices only. Settings shows it and can start it over.
+- The gap between songs is yours to choose in Settings. While an iPhone is locked the gap stays short, because it stops apps that go quiet.
 - Choose where translations go, or turn them off, in Settings.
 
 `https://your-site/#key=YOUR-KEY` also unlocks a device. That link is a password, so do not post or share it. If it leaks, run `node setup.mjs --url https://your-site --new-key`, which locks every device.
@@ -60,7 +71,7 @@ Open your site address and paste your key once on each device. It stays unlocked
 - The free plan also allows 1,000 uploads and 100,000 reads a day. Past a free limit, things stop working until the next day (UTC); you are not billed.
 - Files over 25 MB (many FLACs), and formats browsers cannot play (WMA, APE, WavPack, AIFF, DSD), are skipped and listed.
 - ALAC inside `.m4a` plays in Safari but not in most other browsers.
-- No equalizer, volume boost or gapless playback here; those live in the desktop app. An iPhone stops music that runs through an equalizer or boost in the browser when it locks, so Crate Web plays songs directly.
+- No equalizer or volume boost here; those live in the desktop app. An iPhone stops music that runs through an equalizer or boost in the browser when it locks, so Crate Web plays songs directly.
 - Only host music you have the right to copy, for your own listening.
 
 ## Test

@@ -3,7 +3,7 @@
   import { api } from "../lib/api";
   import { store } from "../lib/state.svelte";
   import { openMenu, openMenuAt, trackMenu } from "../lib/menus";
-  import { ago, time } from "../lib/format";
+  import { ago, norm, time } from "../lib/format";
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
 
@@ -19,6 +19,7 @@
     sortable = false,
     playlistId,
     addedAt,
+    filter = "",
   }: {
     tracks: Track[];
     contextName: string;
@@ -29,6 +30,8 @@
     sortable?: boolean;
     playlistId?: number;
     addedAt?: (t: Track) => number | null;
+    /** Only shows songs that match. Playing one still plays the whole list. */
+    filter?: string;
   } = $props();
 
   const ROW = 56;
@@ -41,7 +44,7 @@
   let listEl = $state<HTMLDivElement>();
   let range = $state({ start: 0, end: 40 });
 
-  const rows = $derived.by(() => {
+  const sorted = $derived.by(() => {
     const indexed = tracks.map((t, i) => ({ t, i }));
     if (sort === "default") return desc ? indexed.reverse() : indexed;
     const cmp: Record<Exclude<SortKey, "default">, (a: Track, b: Track) => number> = {
@@ -54,6 +57,13 @@
     return indexed.sort((a, b) => (desc ? -c(a.t, b.t) : c(a.t, b.t)));
   });
 
+  const words = $derived(norm(filter).split(/\s+/).filter(Boolean));
+  const matches = (t: Track) => {
+    const all = norm(`${t.title} ${t.artist} ${t.album}`);
+    return words.every((w) => all.includes(w));
+  };
+  const rows = $derived(words.length ? sorted.filter((r) => matches(r.t)) : sorted);
+
   // Drop optional columns when the list is narrow (e.g. with the side panel open) so the
   // duration and ⋯ button always stay visible.
   let width = $state(1200);
@@ -61,7 +71,7 @@
   const addedCol = $derived(showAdded && width >= 820);
   const tight = $derived(width < 480);
   const cols = $derived(
-    [tight ? "24px" : "40px", "minmax(0, 4fr)", albumCol ? "minmax(0, 3fr)" : null, addedCol ? "minmax(0, 1.6fr)" : null, tight ? "104px" : "128px"]
+    [tight ? "24px" : "40px", "minmax(0, 4fr)", albumCol ? "minmax(0, 3fr)" : null, addedCol ? "minmax(0, 1.6fr)" : null, tight ? "136px" : "166px"]
       .filter(Boolean)
       .join(" "),
   );
@@ -96,6 +106,7 @@
   // Clear selection when the list changes identity.
   $effect(() => {
     tracks;
+    filter;
     selected = new Set();
   });
 
@@ -113,8 +124,7 @@
   }
 
   function play(pos: number) {
-    const ids = rows.map((r) => r.t.id);
-    store.playIds(ids, pos, contextName);
+    store.playIds(sorted.map((r) => r.t.id), sorted.indexOf(rows[pos]), contextName);
   }
 
   function click(e: MouseEvent, pos: number) {
@@ -165,6 +175,9 @@
       const row = listEl?.querySelector<HTMLElement>(`[data-pos="${n}"]`);
       row?.scrollIntoView({ block: "nearest" });
       if (!row && scroller && listEl) scroller.scrollTop += (e.key === "ArrowDown" ? 1 : -1) * ROW;
+    } else if (e.key === "Delete" && playlistId == null) {
+      e.preventDefault();
+      store.deleteSongs([...selected].map((p) => rows[p].t));
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
       e.preventDefault();
       selected = new Set(rows.map((_, i) => i));
@@ -254,6 +267,14 @@
         {/if}
         <div class="c end" role="gridcell">
           <button
+            class="more"
+            aria-label="Add {t.title} to the priority queue"
+            title="Add to priority queue"
+            onclick={(e) => { e.stopPropagation(); api.addToQueue([t.id], "first"); store.toast("Added to your priority queue"); }}
+          >
+            <Icon name="up" size={16} />
+          </button>
+          <button
             class="like"
             class:on={t.liked}
             aria-label={t.liked ? "Remove from Liked Songs" : "Save to Liked Songs"}
@@ -275,9 +296,15 @@
       </div>
     {/each}
   </div>
+  {#if words.length && !rows.length}<p class="none">Nothing in {contextName} matches "{filter.trim()}".</p>{/if}
 </div>
 
 <style>
+  .none {
+    padding: 28px 16px;
+    color: var(--text-2);
+    font-size: 14px;
+  }
   .tracklist {
     outline: none;
   }

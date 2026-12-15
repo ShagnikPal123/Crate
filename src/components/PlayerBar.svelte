@@ -1,10 +1,11 @@
 <script lang="ts">
   import { api } from "../lib/api";
-  import { REPEAT_LABEL, store } from "../lib/state.svelte";
+  import { store } from "../lib/state.svelte";
   import { boostPicker, openMenu, openMenuAt, outputIcon, outputPicker, playlistPicker, speedPicker, trackMenu } from "../lib/menus";
   import { quality, time, isHiRes } from "../lib/format";
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
+  import RepeatButton from "./RepeatButton.svelte";
   import Slider from "./Slider.svelte";
 
   let seeking = $state<number | null>(null);
@@ -26,10 +27,6 @@
     const v = Math.min(1, Math.max(0, store.player.volume + (e.deltaY < 0 ? 0.05 : -0.05)));
     store.player.volume = v;
     api.setVolume(v);
-  }
-
-  function togglePanel(p: "queue" | "lyrics") {
-    store.panel = store.panel === p ? null : p;
   }
 </script>
 
@@ -74,16 +71,7 @@
         <Icon name={store.player.playing ? "pause" : "play"} size={18} />
       </button>
       <button class="icon-btn" aria-label="Next" title="Next (Ctrl+→)" onclick={() => api.next()}><Icon name="next" size={18} /></button>
-      <button
-        class="icon-btn"
-        class:on={store.player.repeat !== "off"}
-        aria-label={REPEAT_LABEL[store.player.repeat]}
-        title={REPEAT_LABEL[store.player.repeat]}
-        onclick={() => store.cycleRepeat()}
-      >
-        <Icon name={store.player.repeat === "one" ? "repeat-one" : "repeat"} size={18} />
-        {#if store.player.repeat !== "off"}<span class="dot"></span>{/if}
-      </button>
+      <RepeatButton />
     </div>
     <div class="progress">
       <span class="time num">{time(pos)}</span>
@@ -106,10 +94,10 @@
     <button class="icon-btn" class:on={store.route.name === "nowplaying"} aria-label="Now Playing view" title="Now Playing" onclick={() => (store.route.name === "nowplaying" ? store.goBack() : store.go({ name: "nowplaying" }))}>
       <Icon name="wave" size={18} />
     </button>
-    <button class="icon-btn" class:on={store.panel === "lyrics"} aria-pressed={store.panel === "lyrics"} aria-label="Lyrics" title="Lyrics" onclick={() => togglePanel("lyrics")}>
+    <button class="icon-btn" class:on={store.lyricsOpen} aria-pressed={store.lyricsOpen} aria-label="Lyrics" title="Lyrics" onclick={() => store.toggleLyrics()}>
       <Icon name="lyrics" size={18} />
     </button>
-    <button class="icon-btn" class:on={store.panel === "queue"} aria-pressed={store.panel === "queue"} aria-label="Queue" title="Queue" onclick={() => togglePanel("queue")}>
+    <button class="icon-btn" class:on={store.panel === "queue"} aria-pressed={store.panel === "queue"} aria-label="Queue" title="Queue" onclick={() => (store.panel = store.panel === "queue" ? null : "queue")}>
       <Icon name="queue" size={18} />
     </button>
     <button class="icon-btn" class:on={store.eqOpen} aria-label="Equalizer" title="Equalizer (Ctrl+E)" onclick={() => (store.eqOpen = !store.eqOpen)}>

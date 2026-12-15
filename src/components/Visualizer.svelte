@@ -32,19 +32,6 @@
     return v.map((_, i) => mean(v, Math.max(0, i - reach), Math.min(v.length, i + reach + 1)));
   }
 
-  /** Starts the wave where it rises through zero, so it holds still instead of jittering sideways. */
-  function steady(wave: number[]): number[] {
-    const room = Math.floor(wave.length / 4);
-    let at = 0;
-    for (let i = 1; i < room; i++) {
-      if (wave[i - 1] <= 0 && wave[i] > 0) {
-        at = i;
-        break;
-      }
-    }
-    return wave.slice(at, at + wave.length - room);
-  }
-
   $effect(() => {
     if (!canvas || reduced) return;
     const ctx = canvas.getContext("2d")!;
@@ -58,8 +45,8 @@
     let target: number[] = Array(BANDS).fill(0);
     let bands: number[] = Array(BANDS).fill(0);
     let peaks: number[] = Array(BANDS).fill(0);
-    let waveTarget: number[] = [];
-    let wave: number[] = [];
+    let swell = [0, 0, 0]; // how strong bass, mids and highs are, slowly
+    let flow = 0; // how far the line has rolled
 
     let usualBass = 0;
     let lastBeat = 0;
@@ -96,14 +83,12 @@
 
       if (!store.player.playing) {
         target.fill(0);
-        waveTarget = waveTarget.map(() => 0);
       } else if (!busy) {
         busy = true;
         api.spectrum().then((s) => {
           busy = false;
           if (!store.player.playing) return;
           listen(s.bands, performance.now());
-          waveTarget = steady(soften(s.wave, 2));
         }, () => (busy = false));
       }
 
@@ -112,9 +97,9 @@
         bands[i] += (target[i] - bands[i]) * (target[i] > bands[i] ? rise : fall);
         peaks[i] = Math.max(peaks[i] - dt * 0.00035, bands[i]);
       }
-      if (wave.length !== waveTarget.length) wave = waveTarget.map(() => 0);
-      const follow = ease(40);
-      for (let i = 0; i < wave.length; i++) wave[i] += (waveTarget[i] - wave[i]) * follow;
+      const pull = ease(380);
+      [mean(bands, 0, BASS_END), mean(bands, BASS_END, MIDS_END), mean(bands, MIDS_END, BANDS)].forEach((v, i) => (swell[i] += (v - swell[i]) * pull));
+      flow += dt * (0.0009 + swell[0] * 0.0012);
       beat *= 1 - ease(180);
       sway += (turn - sway) * ease(220);
 
@@ -122,7 +107,6 @@
       const h = canvas!.height;
       ctx.clearRect(0, 0, w, h);
       const light = getComputedStyle(document.documentElement).getPropertyValue("--bg-1").trim() === "#ffffff";
-      const levels = [mean(bands, 0, BASS_END), mean(bands, BASS_END, MIDS_END), mean(bands, MIDS_END, BANDS)];
       const shift = Math.sin(sway) * 14;
       /** The color at a position from low to high notes: livelier when that part is loud, and on beats. */
       const color = (p: number, level: number, alpha = 1) => {
@@ -132,49 +116,37 @@
         return `oklch(${l.toFixed(3)} ${c.toFixed(3)} ${(hueAt(p) + shift).toFixed(1)} / ${alpha})`;
       };
 
-      if (mode === "wave") drawWave(w, h, levels, color);
+      if (mode === "wave") drawWave(w, h, color);
       else drawBars(w, h, color);
     };
 
     type Color = (p: number, level: number, alpha?: number) => string;
 
-    function drawWave(w: number, h: number, levels: number[], color: Color) {
-      if (wave.length < 3) return;
-      // Each color takes up as much of the line as its part of the music does.
-      const total = levels[0] + levels[1] + levels[2] + 0.001;
-      const a = levels[0] / total;
-      const b = (levels[0] + levels[1]) / total;
+    /** One line that rolls along slowly and swells with the music. */
+    function drawWave(w: number, h: number, color: Color) {
+      // Each color takes up as much of the line as its part of the music does. Quiet parts keep a little.
+      const share = swell.map((v) => v + 0.06);
+      const total = share[0] + share[1] + share[2];
+      const a = share[0] / total;
+      const b = (share[0] + share[1]) / total;
       const paint = ctx.createLinearGradient(0, 0, w, 0);
-      paint.addColorStop(0, color(0, levels[0]));
-      paint.addColorStop(Math.min(1, a), color(0.25, levels[0]));
-      paint.addColorStop(Math.min(1, (a + b) / 2), color(0.5, levels[1]));
-      paint.addColorStop(Math.min(1, b), color(0.75, levels[2]));
-      paint.addColorStop(1, color(1, levels[2]));
-
-      // The slow bass movement sits behind as a wide band; the full wave is drawn on top.
-      ctx.lineJoin = ctx.lineCap = "round";
-      ctx.strokeStyle = color(0.05, levels[0], 0.16 + beat * 0.22);
-      ctx.lineWidth = (10 + levels[0] * 14 + beat * 12) * dpr;
-      trace(soften(wave, 9), w, h);
-      ctx.strokeStyle = paint;
-      ctx.shadowColor = color(a > 0.45 ? 0.1 : 0.6, 0.5, 0.8);
-      ctx.shadowBlur = (12 + beat * 16) * dpr;
-      ctx.lineWidth = (2.5 + beat) * dpr;
-      trace(wave, w, h);
-      ctx.shadowBlur = 0;
-    }
-
-    /** A curve through the points rather than straight lines between them. */
-    function trace(points: number[], w: number, h: number) {
-      const x = (i: number) => (i / (points.length - 1)) * w;
-      // tanh lifts quiet passages and keeps loud ones inside the canvas.
-      const y = (i: number) => h / 2 - Math.tanh(points[i] * 2.2) * h * 0.42;
-      ctx.beginPath();
-      ctx.moveTo(x(0), y(0));
-      for (let i = 1; i < points.length - 1; i++) {
-        ctx.quadraticCurveTo(x(i), y(i), (x(i) + x(i + 1)) / 2, (y(i) + y(i + 1)) / 2);
+      for (const [stop, p, level] of [[0, 0, 0], [a, 0.25, 0], [(a + b) / 2, 0.5, 1], [b, 0.75, 2], [1, 1, 2]]) {
+        paint.addColorStop(Math.min(1, stop), color(p, swell[level]));
       }
-      ctx.lineTo(x(points.length - 1), y(points.length - 1));
+      const at = (x: number) =>
+        Math.sin(Math.PI * x) *
+        (Math.sin(x * 7.2 - flow) * (0.1 + swell[0] * 0.72) +
+          Math.sin(x * 12.6 - flow * 1.35 + 1.3) * swell[1] * 0.3 +
+          Math.sin(x * 19 - flow * 1.7 + 4) * swell[2] * 0.14);
+      ctx.beginPath();
+      for (let i = 0; i <= 160; i++) ctx.lineTo((i / 160) * w, h / 2 - at(i / 160) * h * 0.44);
+      ctx.lineJoin = ctx.lineCap = "round";
+      ctx.strokeStyle = paint;
+      ctx.globalAlpha = 0.2;
+      ctx.lineWidth = 18 * dpr;
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      ctx.lineWidth = 4.5 * dpr;
       ctx.stroke();
     }
 

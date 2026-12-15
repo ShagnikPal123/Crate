@@ -3,10 +3,12 @@
 use crate::audio::{EndReason, Engine};
 use crate::library::Library;
 use crate::media::MediaMsg;
-use crate::queue::{Queue, Repeat, Upcoming};
+use crate::queue::{Place, Queue, Repeat, Upcoming};
+use crate::suggest;
 use crossbeam_channel::Sender;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -23,6 +25,8 @@ pub struct PlayerState {
     pub muted: bool,
     pub shuffle: bool,
     pub repeat: Repeat,
+    /// How many more times this song repeats, if you chose a number.
+    pub repeat_left: Option<u32>,
     pub speed: f64,
     pub boost: f32,
 }
@@ -51,7 +55,20 @@ pub struct Player {
     finished: AtomicBool,
     duration: Mutex<f64>,
     speed: Mutex<f64>,
+    heard: Mutex<Heard>,
 }
+
+/// The song that is playing and how much of it you have heard.
+#[derive(Default)]
+struct Heard {
+    id: Option<i64>,
+    seconds: f64,
+    /// You pressed Next or picked something else from the queue.
+    skipped: bool,
+}
+
+/// Seconds of quiet between songs when you have not chosen.
+const GAP: f64 = 0.3;
 
 impl Player {
     pub fn new(lib: Arc<Library>, app: AppHandle) -> Arc<Self> {
@@ -76,6 +93,7 @@ impl Player {
             finished: AtomicBool::new(false),
             duration: Mutex::new(0.0),
             speed: Mutex::new(1.0),
+            heard: Mutex::new(Heard::default()),
         });
         let weak = Arc::downgrade(&p);
         std::thread::Builder::new()
@@ -105,6 +123,7 @@ impl Player {
             q.set_context(ids, start, name);
             q.current
         };
+        self.keep_going();
         if let Some(id) = cur {
             self.load(id, 0.0, true);
         }
@@ -138,16 +157,48 @@ impl Player {
         }
     }
 
-    pub fn next(&self) {
-        let id = self.queue.lock().advance(true);
-        match id {
-            Some(id) => self.load(id, 0.0, true),
-            None => {
-                let first = self.queue.lock().restart();
-                if let Some(id) = first {
-                    self.load(id, 0.0, false);
-                }
+    fn on(&self, key: &str) -> bool {
+        self.lib.db.setting(key).map_or(true, |v| v != "0")
+    }
+
+    /// Choosing another song starts it, also when the music was paused, unless Settings says otherwise.
+    fn carries_on(&self) -> bool {
+        !self.engine.is_paused() || self.on("skip_plays")
+    }
+
+    /// When a list is about to run out and nothing repeats, songs you are likely to enjoy follow it.
+    fn keep_going(&self) {
+        let (around, context, current) = {
+            let mut q = self.queue.lock();
+            if !self.on("keep_going") {
+                q.stop_going();
+                return;
             }
+            let Some(current) = q.current.filter(|_| q.running_out()) else { return };
+            (q.around(), q.context.iter().copied().collect::<HashSet<_>>(), current)
+        };
+        let Ok(all) = self.lib.db.all_tracks() else { return };
+        let taste = suggest::taste(&all, &self.lib.db.habits());
+        let like = all.iter().find(|t| t.id == current);
+        let not: HashSet<i64> = around.union(&context).copied().collect();
+        let mut found = suggest::picks(&all, &taste, &not, like, 10);
+        if found.len() < 5 {
+            let not = around.iter().chain(&found).copied().collect();
+            found.extend(suggest::picks(&all, &taste, &not, like, 10 - found.len()));
+        }
+        let mut q = self.queue.lock();
+        if q.running_out() {
+            q.keep_going(&found);
+        }
+    }
+
+    pub fn next(&self) {
+        let play = self.carries_on();
+        self.heard.lock().skipped = true;
+        let id = self.queue.lock().advance(true);
+        if let Some(id) = id {
+            self.keep_going();
+            self.load(id, 0.0, play);
         }
     }
 
@@ -158,8 +209,8 @@ impl Player {
         }
         let id = self.queue.lock().previous();
         if let Some(id) = id {
-            let playing = !self.engine.is_paused();
-            self.load(id, 0.0, playing || self.finished.load(Ordering::Relaxed));
+            let play = self.carries_on() || self.finished.load(Ordering::Relaxed);
+            self.load(id, 0.0, play);
         }
     }
 
@@ -175,37 +226,79 @@ impl Player {
 
     pub fn set_shuffle(&self, on: bool) {
         self.queue.lock().set_shuffle(on);
+        self.keep_going();
         self.emit_queue();
         self.emit_state();
     }
 
-    pub fn set_repeat(&self, r: Repeat) {
-        self.queue.lock().repeat = r;
+    pub fn set_repeat(&self, r: Repeat, times: Option<u32>) {
+        self.queue.lock().set_repeat(r, times);
+        self.keep_going();
         self.emit_queue();
         self.emit_state();
     }
 
-    pub fn add(&self, ids: &[i64], next: bool) {
-        {
-            let mut q = self.queue.lock();
-            if next {
-                q.play_next(ids)
-            } else {
-                q.add(ids)
-            }
+    pub fn add(&self, ids: &[i64], place: Place) {
+        self.queue.lock().enqueue(ids, place);
+        for id in ids {
+            self.lib.db.learn(*id, "added", 1.0);
         }
         self.emit_queue();
+    }
+
+    pub fn shift(&self, from: usize, to: usize) {
+        self.queue.lock().shift(from, to);
+        self.emit_queue();
+    }
+
+    pub fn prioritize(&self, index: usize, top: bool) {
+        self.queue.lock().prioritize(index, top);
+        self.emit_queue();
+    }
+
+    /// Takes deleted songs out of the queue, and moves on if one of them is playing.
+    pub fn forget(&self, ids: &HashSet<i64>) {
+        let play = !self.engine.is_paused();
+        let now = self.queue.lock().forget(ids);
+        if now {
+            match self.queue.lock().advance(true).filter(|id| !ids.contains(id)) {
+                Some(id) => self.load(id, 0.0, play),
+                None => {
+                    self.queue.lock().current = None;
+                    self.engine.stop();
+                    *self.duration.lock() = 0.0;
+                }
+            }
+        }
+        self.keep_going();
+        self.emit_queue();
+        self.emit_state();
+    }
+
+    /// A choice in Settings that changes how songs follow each other.
+    pub fn apply_setting(&self, key: &str) {
+        match key {
+            "gap" => self.engine.set_gap(self.lib.db.setting("gap").and_then(|v| v.parse().ok()).unwrap_or(GAP)),
+            "keep_going" => {
+                self.keep_going();
+                self.emit_queue();
+            }
+            _ => {}
+        }
     }
 
     pub fn jump(&self, index: usize) {
         let id = self.queue.lock().jump(index);
         if let Some(id) = id {
+            self.heard.lock().skipped = true;
+            self.keep_going();
             self.load(id, 0.0, true);
         }
     }
 
     pub fn remove_upcoming(&self, index: usize) {
         self.queue.lock().remove_upcoming(index);
+        self.keep_going();
         self.emit_queue();
     }
 
@@ -226,6 +319,7 @@ impl Player {
             muted: self.engine.shared.muted.load(Ordering::Relaxed),
             shuffle: q.shuffle,
             repeat: q.repeat,
+            repeat_left: q.left,
             speed: *self.speed.lock(),
             boost: self.engine.boost(),
         }
@@ -238,7 +332,7 @@ impl Player {
     }
 
     pub fn set_speed(&self, speed: f64) {
-        let speed = if speed.is_finite() { speed.clamp(0.5, 2.0) } else { 1.0 };
+        let speed = if speed.is_finite() { speed.clamp(0.25, 2.0) } else { 1.0 };
         *self.speed.lock() = speed;
         self.engine.set_speed(speed);
         self.lib.db.set_setting("speed", &speed.to_string());
@@ -257,13 +351,32 @@ impl Player {
         let _ = self.app.emit("queue-changed", self.queue_view());
     }
 
-    fn on_track_changed(&self, id: i64) {
+    /// Notes how the last song went. Skipping it early counts against it.
+    fn learn(&self, next: i64, followed: bool) {
+        let last = std::mem::replace(&mut *self.heard.lock(), Heard { id: Some(next), ..Default::default() });
+        let Some(id) = last.id.filter(|_| last.seconds > 2.0) else { return };
+        let length = *self.duration.lock();
+        self.lib.db.learn(id, "seconds", last.seconds.round());
+        if followed || last.seconds > length * 0.8 {
+            self.lib.db.learn(id, "finished", 1.0);
+            if followed && id == next {
+                self.lib.db.learn(id, "repeats", 1.0);
+            }
+        } else if last.skipped && last.seconds < (length * 0.3).min(30.0) {
+            self.lib.db.learn(id, "skipped", 1.0);
+        }
+    }
+
+    /// `followed`: the song before it ended by itself.
+    fn on_track_changed(&self, id: i64, followed: bool) {
+        self.learn(id, followed);
         {
             let mut q = self.queue.lock();
-            if q.current != Some(id) {
+            if followed || q.current != Some(id) {
                 q.on_started(id);
             }
         }
+        self.keep_going();
         if !self.engine.is_paused() {
             let _ = self.lib.db.record_play(id);
         }
@@ -293,6 +406,7 @@ impl Player {
     }
 
     pub fn restore_session(&self) {
+        self.apply_setting("gap");
         let Some(json) = self.lib.db.setting("session") else { return };
         let Ok(s) = serde_json::from_str::<Session>(&json) else { return };
         self.engine.set_volume(s.volume);
@@ -304,7 +418,11 @@ impl Player {
             self.engine.set_boost(boost);
         }
         let cur = s.queue.current;
-        *self.queue.lock() = s.queue;
+        {
+            let mut q = self.queue.lock();
+            *q = s.queue;
+            q.repair();
+        }
         if let Some(id) = cur {
             if let Ok(Some(t)) = self.lib.db.track(id) {
                 *self.duration.lock() = t.duration;
@@ -315,7 +433,8 @@ impl Player {
 }
 
 fn poll_loop(weak: std::sync::Weak<Player>) {
-    let mut last_track: Option<i64> = None;
+    let mut last_track: (Option<i64>, u64) = (None, 0);
+    let mut last_tick = Instant::now();
     let mut last_emit = Instant::now();
     let mut last_save = Instant::now();
     let mut failures = 0u32;
@@ -323,10 +442,15 @@ fn poll_loop(weak: std::sync::Weak<Player>) {
         std::thread::sleep(Duration::from_millis(100));
         let Some(p) = weak.upgrade() else { return };
         let st = p.engine.status();
-        if st.track_id != last_track {
-            last_track = st.track_id;
+        let tick = last_tick.elapsed().as_secs_f64().min(1.0);
+        last_tick = Instant::now();
+        if !p.engine.is_paused() && st.ended.is_none() {
+            p.heard.lock().seconds += tick;
+        }
+        if (st.track_id, st.serial) != last_track {
+            last_track = (st.track_id, st.serial);
             if let Some(id) = st.track_id {
-                p.on_track_changed(id);
+                p.on_track_changed(id, st.followed);
             }
             p.emit_state();
         }
@@ -337,6 +461,10 @@ fn poll_loop(weak: std::sync::Weak<Player>) {
                     failures = 0;
                     p.engine.set_paused(true);
                     p.finished.store(true, Ordering::Relaxed);
+                    if let Some(id) = st.track_id {
+                        p.learn(id, true);
+                        p.heard.lock().id = None;
+                    }
                     if let Some(tx) = p.media.lock().as_ref() {
                         let _ = tx.send(MediaMsg::Stopped);
                     }

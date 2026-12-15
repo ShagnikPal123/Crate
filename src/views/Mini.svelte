@@ -1,9 +1,10 @@
 <script lang="ts">
   import { api, artUrl } from "../lib/api";
-  import { REPEAT_LABEL, store } from "../lib/state.svelte";
+  import { store } from "../lib/state.svelte";
   import { time } from "../lib/format";
   import Cover from "../components/Cover.svelte";
   import Icon from "../components/Icon.svelte";
+  import RepeatButton from "../components/RepeatButton.svelte";
   import Slider from "../components/Slider.svelte";
 
   let seeking = $state<number | null>(null);
@@ -13,7 +14,7 @@
 </script>
 
 <!-- The window has no frame: the empty parts move it. -->
-<div class="mini" data-tauri-drag-region style:--tint={t?.color ?? "#ff7a5c"}>
+<div class="mini" data-tauri-drag-region style:--tint={t?.color ?? "#ff5266"}>
   {#key t?.art}
     {#if t?.art}<img class="glow" src={artUrl(t.art, true)} alt="" draggable="false" />{/if}
   {/key}
@@ -38,9 +39,7 @@
       <button class="icon-btn" aria-label="Previous" title="Previous" onclick={() => api.previous()}><Icon name="prev" size={18} /></button>
       <button class="play" aria-label={store.player.playing ? "Pause" : "Play"} onclick={() => api.toggle()}><Icon name={store.player.playing ? "pause" : "play"} size={18} /></button>
       <button class="icon-btn" aria-label="Next" title="Next" onclick={() => api.next()}><Icon name="next" size={18} /></button>
-      <button class="icon-btn" class:on={store.player.repeat !== "off"} aria-label={REPEAT_LABEL[store.player.repeat]} title={REPEAT_LABEL[store.player.repeat]} onclick={() => store.cycleRepeat()}>
-        <Icon name={store.player.repeat === "one" ? "repeat-one" : "repeat"} size={16} />
-      </button>
+      <RepeatButton size={16} menu={false} />
     </div>
     <div class="progress" data-tauri-drag-region>
       <span class="num">{time(pos)}</span>
@@ -51,10 +50,10 @@
 </div>
 
 <style>
-  /* Always dark, with the song's own cover blurred behind it and its color on the controls. */
+  /* Always dark, with the song's own cover blurred behind it. */
   .mini {
-    --vivid: oklch(from var(--tint) 0.82 max(c, 0.09) h);
-    --accent: var(--vivid);
+    --accent: #ff5266;
+    --on-accent: #120805;
     --text-1: #fff;
     --text-2: rgba(255, 255, 255, 0.8);
     --bg-3: rgba(255, 255, 255, 0.26);
@@ -138,13 +137,13 @@
     justify-content: space-between;
     max-width: 230px;
   }
-  .mini .icon-btn {
+  .mini :global(.icon-btn) {
     width: 28px;
     height: 28px;
     color: var(--text-1);
   }
-  .mini .icon-btn.on {
-    color: var(--vivid);
+  .mini :global(.icon-btn.on) {
+    color: var(--accent);
   }
   .play {
     width: 36px;
@@ -152,7 +151,7 @@
     display: grid;
     place-items: center;
     border-radius: 50%;
-    background: var(--vivid);
+    background: var(--accent);
     color: #0c0c0e;
     transition: transform var(--dur-fast) var(--ease-spring);
   }
@@ -170,6 +169,6 @@
     color: var(--text-2);
   }
   .progress :global(.fill) {
-    background: var(--vivid);
+    background: var(--accent);
   }
 </style>

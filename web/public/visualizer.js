@@ -50,13 +50,6 @@ function spectrum(pcm, at) {
   });
 }
 
-/** Starts where the wave rises through zero, so it holds still instead of jittering sideways. */
-function wave(pcm, at) {
-  let from = at;
-  for (let i = at + 1; i < at + 500; i++) if (pcm[i - 1] <= 0 && pcm[i] > 0) { from = i; break; }
-  return soften(Array.from({ length: 192 }, (_, i) => pcm[from + i * 7] ?? 0), 2);
-}
-
 async function decode(t) {
   const data = await (await fetch(src(t.file))).arrayBuffer();
   const Offline = window.OfflineAudioContext ?? window.webkitOfflineAudioContext;
@@ -73,7 +66,8 @@ export function visualize(canvas, mode, say) {
   const ctx = canvas.getContext("2d");
   const dpr = Math.min(2, devicePixelRatio);
   let alive = true, raf = 0, last = performance.now(), track = null, pcm = null;
-  let bands = Array(BANDS).fill(0), peaks = Array(BANDS).fill(0), line = Array(192).fill(0);
+  let bands = Array(BANDS).fill(0), peaks = Array(BANDS).fill(0);
+  let swell = [0, 0, 0], flow = 0; // how strong bass, mids and highs are, slowly; how far the line has rolled
   let usualBass = 0, lastBeat = 0, beat = 0, turn = 0, sway = 0, color;
 
   const size = new ResizeObserver(() => {
@@ -117,8 +111,9 @@ export function visualize(canvas, mode, say) {
       peaks[i] = Math.max(peaks[i] - dt * 0.00035, bands[i]);
     }
     if (mode === "wave") {
-      const goal = live ? wave(pcm, at) : null, pull = ease(40);
-      for (let i = 0; i < line.length; i++) line[i] += ((goal?.[i] ?? 0) - line[i]) * pull;
+      const pull = ease(380);
+      [mean(bands, 0, BASS_END), mean(bands, BASS_END, MIDS_END), mean(bands, MIDS_END, BANDS)].forEach((v, i) => (swell[i] += (v - swell[i]) * pull));
+      flow += dt * (0.0009 + swell[0] * 0.0012);
     }
     beat *= 1 - ease(180);
     sway += (turn - sway) * ease(220);
@@ -145,26 +140,23 @@ export function visualize(canvas, mode, say) {
     }
   }
 
+  /** One line that rolls along slowly and swells with the music. */
   function drawWave(w, height) {
-    const levels = [mean(bands, 0, BASS_END), mean(bands, BASS_END, MIDS_END), mean(bands, MIDS_END, BANDS)];
-    // Each color takes up as much of the line as its part of the music does.
-    const total = levels[0] + levels[1] + levels[2] + 0.001, a = levels[0] / total, b = (levels[0] + levels[1]) / total;
+    // Each color takes up as much of the line as its part of the music does. Quiet parts keep a little.
+    const share = swell.map((v) => v + 0.06), total = share[0] + share[1] + share[2], a = share[0] / total, b = (share[0] + share[1]) / total;
     const paint = ctx.createLinearGradient(0, 0, w, 0);
-    for (const [stop, p, level] of [[0, 0, 0], [a, 0.25, 0], [(a + b) / 2, 0.5, 1], [b, 0.75, 2], [1, 1, 2]]) paint.addColorStop(Math.min(1, stop), color(p, levels[level]));
-    const trace = (v) => {
-      const x = (i) => (i / (v.length - 1)) * w, y = (i) => height / 2 - Math.tanh(v[i] * 2.2) * height * 0.42;
-      ctx.beginPath();
-      ctx.moveTo(x(0), y(0));
-      for (let i = 1; i < v.length - 1; i++) ctx.quadraticCurveTo(x(i), y(i), (x(i) + x(i + 1)) / 2, (y(i) + y(i + 1)) / 2);
-      ctx.stroke();
-    };
+    for (const [stop, p, level] of [[0, 0, 0], [a, 0.25, 0], [(a + b) / 2, 0.5, 1], [b, 0.75, 2], [1, 1, 2]]) paint.addColorStop(Math.min(1, stop), color(p, swell[level]));
+    const at = (x) => Math.sin(Math.PI * x) * (Math.sin(x * 7.2 - flow) * (0.1 + swell[0] * 0.72) + Math.sin(x * 12.6 - flow * 1.35 + 1.3) * swell[1] * 0.3 + Math.sin(x * 19 - flow * 1.7 + 4) * swell[2] * 0.14);
+    ctx.beginPath();
+    for (let i = 0; i <= 120; i++) ctx.lineTo((i / 120) * w, height / 2 - at(i / 120) * height * 0.44);
     ctx.lineJoin = ctx.lineCap = "round";
-    ctx.strokeStyle = color(0.05, levels[0], 0.16 + beat * 0.22);
-    ctx.lineWidth = (10 + levels[0] * 14 + beat * 12) * dpr;
-    trace(soften(line, 7));
     ctx.strokeStyle = paint;
-    ctx.lineWidth = (2.5 + beat) * dpr;
-    trace(line);
+    ctx.globalAlpha = 0.2;
+    ctx.lineWidth = 16 * dpr;
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    ctx.lineWidth = 4 * dpr;
+    ctx.stroke();
   }
 
   raf = requestAnimationFrame(draw);

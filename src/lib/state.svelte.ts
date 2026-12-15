@@ -1,5 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
-import { api, type Folder, type Outputs, type PlayerState, type Playlist, type QueueView, type ScanProgress, type Track } from "./api";
+import { api, type Folder, type Outputs, type PlayerState, type Playlist, type QueueView, type Repeat, type ScanProgress, type SiteInfo, type SiteProgress, type Track } from "./api";
 import { norm } from "./format";
 
 export interface Album {
@@ -73,7 +73,7 @@ class Store {
   loaded = $state(false);
 
   player = $state<PlayerState>({
-    trackId: null, position: 0, duration: 0, playing: false, volume: 0.8, muted: false, shuffle: false, repeat: "off", speed: 1, boost: 1,
+    trackId: null, position: 0, duration: 0, playing: false, volume: 0.8, muted: false, shuffle: false, repeat: "off", repeatLeft: null, speed: 1, boost: 1,
   });
   /** performance.now() when `player.position` was last received, for smooth interpolation. */
   positionAt = $state(0);
@@ -96,11 +96,19 @@ class Store {
   navDir: 1 | -1 = 1;
 
   panel = $state<"queue" | "lyrics" | null>(null);
+  /** What the Now Playing page shows next to the cover. */
+  stage = $state<"lyrics" | "bars" | "wave">("lyrics");
+  /** Lyrics are in one place at a time: on Now Playing they belong to the page, so the panel steps aside. */
+  side = $derived(this.route.name === "nowplaying" && this.panel === "lyrics" ? null : this.panel);
+  lyricsOpen = $derived(this.route.name === "nowplaying" ? this.stage === "lyrics" : this.panel === "lyrics");
   eqOpen = $state(false);
   /** With `up`, the menu sits above `y` instead of below it. */
   menu = $state<{ x: number; y: number; items: MenuItem[]; up?: boolean } | null>(null);
   toasts = $state<Toast[]>([]);
-  dialog = $state<{ title: string; value: string; confirm: string; onSubmit: (v: string) => void } | null>(null);
+  /** With `text`, it asks for a yes instead of a name. */
+  dialog = $state<{ title: string; value: string; confirm: string; text?: string; onSubmit: (v: string) => void } | null>(null);
+  site = $state.raw<SiteInfo>({ url: "", connected: false, lastSent: null });
+  sending = $state.raw<SiteProgress | null>(null);
   scan = $state<ScanProgress>({ scanning: false, done: 0, total: 0, folder: "" });
   identify = $state<[number, number]>([0, 0]);
   settings = $state<Record<string, string>>({});
@@ -162,6 +170,7 @@ class Store {
   // ---------------- navigation ----------------
   go(r: Route) {
     if (JSON.stringify(r) === JSON.stringify(this.route)) return;
+    if (r.name === "nowplaying" && this.panel === "lyrics") this.stage = "lyrics";
     this.back.push($state.snapshot(this.route) as Route);
     this.forward = [];
     this.navDir = 1;
@@ -232,9 +241,16 @@ class Store {
     api.setShuffle(!this.player.shuffle);
   }
   cycleRepeat() {
-    const next = ({ off: "all", all: "one", one: "off" } as const)[this.player.repeat];
-    this.toast(REPEAT_LABEL[next]);
-    api.setRepeat(next);
+    this.repeat(({ off: "all", all: "one", one: "off" } as const)[this.player.repeat]);
+  }
+  /** `times`: how many more times this song plays. */
+  repeat(mode: Repeat, times: number | null = null) {
+    this.toast(repeatLabel({ repeat: mode, repeatLeft: times }));
+    api.setRepeat(mode, times);
+  }
+  toggleLyrics() {
+    if (this.route.name !== "nowplaying") this.panel = this.panel === "lyrics" ? null : "lyrics";
+    else this.stage = this.stage === "lyrics" ? "wave" : "lyrics";
   }
 
   toast(text: string, kind: "info" | "error" = "info") {
@@ -265,6 +281,42 @@ class Store {
 
   ask(title: string, value: string, confirm: string, onSubmit: (v: string) => void) {
     this.dialog = { title, value, confirm, onSubmit };
+  }
+
+  confirm(title: string, text: string, confirm: string, onSubmit: () => void) {
+    this.dialog = { title, value: "", confirm, text, onSubmit };
+  }
+
+  /** The files go to the Recycle Bin, so this can be undone there. */
+  deleteSongs(tracks: Track[]) {
+    const one = tracks.length === 1;
+    const what = one ? tracks[0].title : `${tracks.length} songs`;
+    const text =
+      (one ? "Its file moves to the Recycle Bin, where you can still get it back." : "Their files move to the Recycle Bin, where you can still get them back.") +
+      (this.site.connected ? ` ${one ? "It's" : "They're"} also removed from your phone.` : "");
+    this.confirm(`Delete ${what}?`, text, "Delete", async () => {
+      try {
+        await api.deleteSongs(tracks.map((t) => t.id));
+        this.toast(`Moved ${what} to the Recycle Bin`);
+      } catch (e) {
+        this.toast(String(e), "error");
+      }
+    });
+  }
+
+  async loadSite() {
+    this.site = await api.site();
+  }
+  sendToPhone() {
+    if (!this.site.connected) return this.go({ name: "settings" });
+    this.sending = { state: "sending", done: 0, total: 0, text: "Looking for new songs", asked: true };
+    api.sendToSite();
+  }
+  private onSite(p: SiteProgress) {
+    this.sending = p;
+    if (p.state === "sending") return;
+    if (p.state === "done") this.loadSite();
+    if (p.asked || p.state === "done") this.toast(p.text, p.state === "error" ? "error" : "info");
   }
 
   async newPlaylist(ids: number[] = []) {
@@ -332,6 +384,7 @@ class Store {
       api.queue().then((q) => (this.queue = q)),
       api.settings().then((s) => (this.settings = s)),
       this.loadOutputs().catch(() => {}),
+      this.loadSite().catch(() => {}),
     ]);
     applyTheme(this.settings.theme);
     applyMotion(this.settings.motion);
@@ -340,6 +393,8 @@ class Store {
     listen("library-changed", () => this.loadLibrary());
     listen<ScanProgress>("scan-progress", (e) => (this.scan = e.payload));
     listen<[number, number]>("identify-progress", (e) => (this.identify = e.payload));
+    listen<SiteProgress>("site-progress", (e) => this.onSite(e.payload));
+    listen<string>("site-note", (e) => this.toast(e.payload));
     listen<string>("player-error", (e) => this.toast(e.payload, "error"));
   }
 
@@ -349,7 +404,10 @@ class Store {
   }
 }
 
-export const REPEAT_LABEL = { off: "Repeat is off", all: "Repeating the whole list", one: "Repeating this song" };
+export function repeatLabel(p: { repeat: Repeat; repeatLeft: number | null }): string {
+  if (p.repeat === "one" && p.repeatLeft != null) return `Repeating this song ${p.repeatLeft === 1 ? "1 more time" : `${p.repeatLeft} more times`}`;
+  return { off: "Repeat is off", all: "Repeating the whole list", one: "Repeating this song" }[p.repeat];
+}
 
 export function applyTheme(theme: string | undefined) {
   const t = theme === "light" || theme === "dark" ? theme : "system";

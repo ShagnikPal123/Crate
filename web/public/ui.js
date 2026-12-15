@@ -13,7 +13,7 @@ export function h(spec, props = {}, ...kids) {
     else if (k in el && k !== "list") el[k] = v;
     else el.setAttribute(k, v === true ? "" : v);
   }
-  el.append(...kids.flat().filter((c) => c != null && c !== false));
+  el.append(...kids.flat(Infinity).filter((c) => c != null && c !== false));
   return el;
 }
 
@@ -46,6 +46,13 @@ const STROKE = {
   vol2: "M4 9.5h3.5L12 5.5v13l-4.5-4H4zM15.5 9.5a3.5 3.5 0 0 1 0 5M18 7a7 7 0 0 1 0 10",
   output: "M6 16.5H4.5a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1h15a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H18M12 14.5l5 5.5H7z",
   wave: "M3 12h2M7 8v8M11 4v16M15 7v10M19 10v4M21 12h0",
+  up: "M12 19.5V5M5.5 11.5 12 5l6.5 6.5",
+  top: "M12 20V8.5M6 14.5l6-6 6 6M5 4h14",
+  end: "M12 4v11.5M6 9.5l6 6 6-6M5 20h14",
+  handle: "M4.5 9h15M4.5 15h15",
+  gap: "M3.5 8v8M7 5.5v13M17 5.5v13M20.5 8v8M10.5 12h.01M13.5 12h.01",
+  phone: "M8 3h8a1.5 1.5 0 0 1 1.5 1.5v15A1.5 1.5 0 0 1 16 21H8a1.5 1.5 0 0 1-1.5-1.5v-15A1.5 1.5 0 0 1 8 3zM11 18h2",
+  undo: "M8 5 3.5 9.5 8 14M4 9.5h10a5.5 5.5 0 0 1 0 11h-3",
   sparkle: "M12 3.5l1.8 5 5 1.8-5 1.8-1.8 5-1.8-5-5-1.8 5-1.8zM18.5 16l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z",
 };
 const FILL = {
@@ -84,6 +91,13 @@ export function setIcon(button, name, label, size) {
     button.dataset.icon = name;
     button.replaceChildren(icon(name, size));
   }
+  button.setAttribute("aria-label", label);
+  button.title = label;
+}
+/** Shows a few characters in place of the icon, such as 1.5×. */
+export function setText(button, text, label) {
+  button.dataset.icon = "";
+  button.replaceChildren(text);
   button.setAttribute("aria-label", label);
   button.title = label;
 }
@@ -129,7 +143,7 @@ export function drag(el, { axis, touch, skip, begin, move, end }) {
   el.addEventListener("pointerdown", (e) => {
     if (!e.isPrimary) return;
     start = act = null;
-    if (e.button || (touch && e.pointerType !== "touch") || e.target.closest("input") || skip?.(e.target)) return;
+    if (e.button || (touch && e.pointerType !== "touch") || e.target.closest("input, .slider, .handle") || skip?.(e.target)) return;
     start = { a: at(e), b: off(e), x: e.clientX, target: e.target };
     last = { a: start.a, t: e.timeStamp, v: 0 };
   });
@@ -201,6 +215,67 @@ export function swipeRow(row, way, name, run) {
   };
 }
 
+/**
+ * A line you drag along. The whole strip takes your finger, not just the dot, and picking up the dot does not
+ * make it jump. onslide: while it moves. onchange: when you let go. Returns the element; set(value) moves it.
+ */
+export function slider({ label, min = 0, max = 1, step = 0, value = min, format = String, onslide, onchange, cls = "" }) {
+  const el = h(`div.slider${cls}`, { role: "slider", tabIndex: 0, "aria-label": label, "aria-valuemin": min, "aria-valuemax": max }, h("span.rail", {}, h("i")), h("b.knob"));
+  let held = false, grab = 0;
+  const show = (v) => {
+    value = Math.min(max, Math.max(min, v));
+    el.style.setProperty("--p", max > min ? (value - min) / (max - min) : 0);
+    el.setAttribute("aria-valuenow", Math.round(value * 1000) / 1000);
+    el.setAttribute("aria-valuetext", format(value));
+  };
+  const slide = (x) => {
+    const r = el.getBoundingClientRect(), v = min + ((x - grab - r.left) / r.width) * (max - min);
+    const old = value;
+    show(step ? Math.round(v / step) * step : v);
+    if (value !== old) onslide?.(value);
+  };
+  el.addEventListener("pointerdown", (e) => {
+    if (e.button || !e.isPrimary) return;
+    e.preventDefault();
+    el.setPointerCapture(e.pointerId);
+    held = true;
+    el.classList.add("held");
+    const r = el.getBoundingClientRect(), off = e.clientX - (r.left + ((value - min) / (max - min || 1)) * r.width);
+    grab = Math.abs(off) < 26 ? off : 0;
+    slide(e.clientX);
+    onslide?.(value);
+  });
+  el.addEventListener("pointermove", (e) => held && e.isPrimary && slide(e.clientX));
+  // However the touch ends, where the dot is counts.
+  for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) el.addEventListener(type, () => {
+    if (!held) return;
+    held = false;
+    el.classList.remove("held");
+    onchange?.(value);
+  });
+  el.addEventListener("keydown", (e) => {
+    const by = step || (max - min) / 50, to = { ArrowRight: value + by, ArrowUp: value + by, ArrowLeft: value - by, ArrowDown: value - by, Home: min, End: max }[e.key];
+    if (to === undefined || e.ctrlKey || e.metaKey) return;
+    e.preventDefault();
+    show(to);
+    onslide?.(value);
+    onchange?.(value);
+  });
+  show(value);
+  el.set = (v) => held || show(v);
+  return el;
+}
+
+/** An on/off switch. */
+export function toggleSwitch(label, on, onchange) {
+  const b = h("button.switch", { role: "switch", "aria-checked": String(on), "aria-label": label, onclick: () => {
+    const now = b.getAttribute("aria-checked") !== "true";
+    b.setAttribute("aria-checked", String(now));
+    onchange(now);
+  } }, h("i"));
+  return b;
+}
+
 /** A panel that slides up from the bottom. Returns a function that closes it. */
 export function sheet(label, ...content) {
   const before = document.activeElement;
@@ -219,7 +294,7 @@ export function sheet(label, ...content) {
   function key(e) {
     if (e.key === "Escape") { e.stopPropagation(); close(); }
     if (e.key !== "Tab") return;
-    const stops = [...panel.querySelectorAll("button, input, a[href]")];
+    const stops = [...panel.querySelectorAll("button, input, a[href], [tabindex='0']")];
     const edge = e.shiftKey ? stops[0] : stops.at(-1);
     if (document.activeElement === edge || !panel.contains(document.activeElement)) {
       e.preventDefault();

@@ -16,7 +16,7 @@
   --dur-fast: 120ms;
   --dur: 220ms;
 
-  --coral: #ff6b4a; /* 6.5:1 on --bg-1 (dark) */
+  --coral: #ff5266;
   --tint: var(--coral);
   color-scheme: dark light;
 }
@@ -34,7 +34,7 @@
   --text-1: #f5f5f7;  /* 17.6:1 on --bg-1 */
   --text-2: #a8a8ae;  /* 7.6:1 on --bg-1 */
   --text-3: #75757c;  /* 4.1:1 — large/decorative only */
-  --accent: #ff7a5c;  /* 7.0:1 on --bg-1 */
+  --accent: #ff5266;  /* the red of the app icon, 5.9:1 on --bg-1 */
   --on-accent: #120805;
   --glass: rgba(20, 20, 23, 0.72);
   --glass-border: rgba(255, 255, 255, 0.09);
@@ -53,7 +53,7 @@
   --text-1: #1d1d1f;  /* 16.8:1 */
   --text-2: #5e5e64;  /* 6.5:1 */
   --text-3: #8a8a90;
-  --accent: #d1401f;  /* 4.9:1 on white */
+  --accent: #cf1f3c;  /* 5.4:1 on white */
   --on-accent: #ffffff;
   --glass: rgba(255, 255, 255, 0.75);
   --glass-border: rgba(0, 0, 0, 0.08);
@@ -73,7 +73,7 @@
     --text-1: #1d1d1f;
     --text-2: #5e5e64;
     --text-3: #8a8a90;
-    --accent: #d1401f;
+    --accent: #cf1f3c;
     --on-accent: #ffffff;
     --glass: rgba(255, 255, 255, 0.75);
     --glass-border: rgba(0, 0, 0, 0.08);

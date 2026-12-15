@@ -86,6 +86,27 @@ pub struct Playlist {
     pub updated_at: i64,
 }
 
+/// How a song went so far.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Habits {
+    pub seconds: f64,
+    pub finished: f64,
+    pub skipped: f64,
+    pub repeats: f64,
+    pub added: f64,
+}
+
+/// What Crate worked out about a file it sends to your site.
+#[derive(Debug, Clone)]
+pub struct SentFile {
+    pub mtime: i64,
+    pub size: i64,
+    pub sha: String,
+    /// Seconds of silence at the start and end.
+    pub head: f64,
+    pub tail: f64,
+}
+
 /// Fields the online identifier may fill in.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct IdentifyPatch {
@@ -124,6 +145,9 @@ CREATE INDEX IF NOT EXISTS plays_track ON plays(track_id);
 CREATE TABLE IF NOT EXISTS lyrics_cache(track_id INTEGER PRIMARY KEY, synced TEXT, plain TEXT, source TEXT NOT NULL, fetched_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS translations(text TEXT PRIMARY KEY, meaning TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS habits(track_id INTEGER PRIMARY KEY, seconds REAL NOT NULL DEFAULT 0, finished REAL NOT NULL DEFAULT 0,
+  skipped REAL NOT NULL DEFAULT 0, repeats REAL NOT NULL DEFAULT 0, added REAL NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS sent_files(path TEXT PRIMARY KEY, mtime INTEGER NOT NULL, size INTEGER NOT NULL, sha TEXT NOT NULL, head REAL NOT NULL, tail REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS mb_cache(key TEXT PRIMARY KEY, value TEXT, fetched_at INTEGER NOT NULL);
 "#;
 
@@ -276,6 +300,8 @@ impl Db {
             tx.execute("DELETE FROM tracks WHERE id = ?1", [id])?;
             tx.execute("DELETE FROM playlist_tracks WHERE track_id = ?1", [id])?;
             tx.execute("DELETE FROM lyrics_cache WHERE track_id = ?1", [id])?;
+            tx.execute("DELETE FROM habits WHERE track_id = ?1", [id])?;
+            tx.execute("DELETE FROM plays WHERE track_id = ?1", [id])?;
         }
         tx.commit()
     }
@@ -304,6 +330,47 @@ impl Db {
         let mut st = c.prepare("SELECT track_id, played_at FROM plays ORDER BY played_at DESC, rowid DESC LIMIT ?1")?;
         let rows = st.query_map([limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?;
         rows.collect()
+    }
+
+    // ---------- what you enjoy ----------
+    /// Adds to one of the `habits` columns: seconds, finished, skipped, repeats or added.
+    pub fn learn(&self, id: i64, what: &str, n: f64) {
+        debug_assert!(["seconds", "finished", "skipped", "repeats", "added"].contains(&what));
+        let _ = self.conn.lock().execute(
+            &format!("INSERT INTO habits(track_id, {what}) VALUES(?1, ?2) ON CONFLICT(track_id) DO UPDATE SET {what} = {what} + ?2"),
+            params![id, n],
+        );
+    }
+
+    pub fn habits(&self) -> HashMap<i64, Habits> {
+        let c = self.conn.lock();
+        let Ok(mut st) = c.prepare("SELECT track_id, seconds, finished, skipped, repeats, added FROM habits") else { return HashMap::new() };
+        st.query_map([], |r| {
+            Ok((r.get(0)?, Habits { seconds: r.get(1)?, finished: r.get(2)?, skipped: r.get(3)?, repeats: r.get(4)?, added: r.get(5)? }))
+        })
+        .map(|rows| rows.filter_map(Result::ok).collect())
+        .unwrap_or_default()
+    }
+
+    pub fn forget_habits(&self) {
+        let _ = self.conn.lock().execute("DELETE FROM habits", []);
+    }
+
+    // ---------- files sent to your site ----------
+    pub fn sent_file(&self, path: &str) -> Option<SentFile> {
+        self.conn
+            .lock()
+            .query_row("SELECT mtime, size, sha, head, tail FROM sent_files WHERE path = ?1", [path], |r| {
+                Ok(SentFile { mtime: r.get(0)?, size: r.get(1)?, sha: r.get(2)?, head: r.get(3)?, tail: r.get(4)? })
+            })
+            .ok()
+    }
+
+    pub fn sent_file_put(&self, path: &str, f: &SentFile) {
+        let _ = self.conn.lock().execute(
+            "INSERT OR REPLACE INTO sent_files(path, mtime, size, sha, head, tail) VALUES(?1,?2,?3,?4,?5,?6)",
+            params![path, f.mtime, f.size, f.sha, f.head, f.tail],
+        );
     }
 
     // ---------- identification ----------

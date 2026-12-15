@@ -1,14 +1,12 @@
 <script lang="ts">
   import { api, type Lyrics } from "../lib/api";
   import { store } from "../lib/state.svelte";
-  import { openMenu, trackMenu } from "../lib/menus";
   import { time } from "../lib/format";
-  import Cover from "./Cover.svelte";
+  import QueueList from "./QueueList.svelte";
   import Icon from "./Icon.svelte";
 
   let { big = false }: { big?: boolean } = $props();
 
-  // ---------- lyrics ----------
   let lyrics = $state<Lyrics | null>(null);
   let loadingFor = $state<number | null>(null);
   let meanings = $state<Record<string, string>>({});
@@ -64,10 +62,7 @@
     lyricsEl.scrollTo({ top: target, behavior: "smooth" });
   });
 
-  // ---------- queue ----------
   const cur = $derived(store.current);
-  const userItems = $derived(store.queue.upcoming.map((u, i) => ({ ...u, i })).filter((u) => u.fromUser));
-  const ctxItems = $derived(store.queue.upcoming.map((u, i) => ({ ...u, i })).filter((u) => !u.fromUser));
 </script>
 
 {#snippet words(text: string)}
@@ -78,67 +73,21 @@
   {:else}{text}<span class="meaning under">{meaning}</span>{/if}
 {/snippet}
 
-{#snippet qrow(id: number, index: number)}
-  {@const t = store.byId.get(id)}
-  {#if t}
-    <div
-      class="qrow"
-      role="button"
-      tabindex="0"
-      ondblclick={() => api.jumpQueue(index)}
-      onkeydown={(e) => e.key === "Enter" && api.jumpQueue(index)}
-      oncontextmenu={(e) =>
-        openMenu(e, [
-          { label: "Play now", icon: "play", action: () => api.jumpQueue(index) },
-          { label: "Remove from queue", icon: "trash", action: () => api.removeFromQueue(index) },
-          { separator: true },
-          ...trackMenu([t]).slice(2),
-        ])}
-    >
-      <div class="qart"><Cover hash={t.art} small label={t.album || t.title} /></div>
-      <div class="qmeta">
-        <div class="qname ellipsis">{t.title}</div>
-        <div class="qsub ellipsis">{t.artist || "Unknown artist"}</div>
-      </div>
-      <button class="icon-btn qrm" aria-label="Remove {t.title} from queue" onclick={() => api.removeFromQueue(index)}><Icon name="close" size={14} /></button>
-    </div>
-  {/if}
-{/snippet}
-
 <aside class="panel" class:big aria-label={store.panel === "lyrics" || big ? "Lyrics" : "Queue"}>
   {#if !big}
     <div class="tabs" role="tablist">
       <button role="tab" aria-selected={store.panel === "queue"} class:on={store.panel === "queue"} onclick={() => (store.panel = "queue")}>Queue</button>
-      <button role="tab" aria-selected={store.panel === "lyrics"} class:on={store.panel === "lyrics"} onclick={() => (store.panel = "lyrics")}>Lyrics</button>
+      <!-- On Now Playing the page itself has the lyrics. -->
+      {#if store.route.name !== "nowplaying"}
+        <button role="tab" aria-selected={store.panel === "lyrics"} class:on={store.panel === "lyrics"} onclick={() => (store.panel = "lyrics")}>Lyrics</button>
+      {/if}
       <span class="spacer"></span>
       <button class="icon-btn" aria-label="Close panel" onclick={() => (store.panel = null)}><Icon name="close" size={16} /></button>
     </div>
   {/if}
 
   {#if store.panel === "queue" && !big}
-    <div class="scroll">
-      {#if cur}
-        <h3>Now playing</h3>
-        <div class="qrow now">
-          <div class="qart"><Cover hash={cur.art} small label={cur.album || cur.title} /></div>
-          <div class="qmeta">
-            <div class="qname ellipsis accent">{cur.title}</div>
-            <div class="qsub ellipsis">{cur.artist || "Unknown artist"}</div>
-          </div>
-        </div>
-      {/if}
-      {#if userItems.length}
-        <h3>Next in queue</h3>
-        {#each userItems as u (u.i + ":" + u.id)}{@render qrow(u.id, u.i)}{/each}
-      {/if}
-      {#if ctxItems.length}
-        <h3>Next from: {store.queue.contextName || "your library"}</h3>
-        {#each ctxItems as u (u.i + ":" + u.id)}{@render qrow(u.id, u.i)}{/each}
-      {/if}
-      {#if !cur && !store.queue.upcoming.length}
-        <p class="empty">Your queue is empty. Right-click any song and choose <b>Add to queue</b>.</p>
-      {/if}
-    </div>
+    <QueueList />
   {:else}
     <div
       class="lyrics"
@@ -221,55 +170,6 @@
   }
   .spacer {
     flex: 1;
-  }
-  .scroll {
-    flex: 1;
-    overflow-y: auto;
-    padding: 0 8px 12px;
-  }
-  h3 {
-    font-size: 14px;
-    margin: 14px 8px 6px;
-    font-family: var(--font);
-    letter-spacing: 0;
-  }
-  .qrow {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 6px 8px;
-    border-radius: var(--radius-s);
-  }
-  .qrow:hover {
-    background: var(--hover);
-  }
-  .qart {
-    width: 40px;
-    height: 40px;
-    flex-shrink: 0;
-  }
-  .qmeta {
-    flex: 1;
-    min-width: 0;
-  }
-  .qname {
-    font-size: 13px;
-  }
-  .accent {
-    color: var(--accent);
-  }
-  .qsub {
-    font-size: 12px;
-    color: var(--text-2);
-  }
-  .qrm {
-    opacity: 0;
-    width: 26px;
-    height: 26px;
-  }
-  .qrow:hover .qrm,
-  .qrm:focus-visible {
-    opacity: 1;
   }
   .empty {
     color: var(--text-2);

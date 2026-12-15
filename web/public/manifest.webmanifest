@@ -1,10 +1,12 @@
 {
+  "id": "/",
   "name": "Crate",
   "short_name": "Crate",
   "description": "Your own music, on your own site",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
+  "display_override": ["standalone"],
   "background_color": "#08080a",
   "theme_color": "#08080a",
   "icons": [

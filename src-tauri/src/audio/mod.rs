@@ -29,6 +29,10 @@ struct Boundary {
     offset: f64,
     /// Seconds of song per second of sound.
     speed: f64,
+    /// Goes up with every song that starts, also when the same one plays again.
+    serial: u64,
+    /// This song followed the one before it by itself.
+    followed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -57,7 +61,14 @@ struct Inner {
     ended: Mutex<Option<EndReason>>,
     format: Mutex<(u32, usize)>,
     speed: Mutex<f64>,
+    /// Seconds of quiet between songs.
+    gap: Mutex<f64>,
 }
+
+/// Below this, about -55 dB, counts as silence.
+pub const SILENT: f32 = 0.0018;
+/// Silence longer than this is part of the song.
+const LONGEST_SILENCE: f64 = 20.0;
 
 pub struct Engine {
     pub shared: Arc<Shared>,
@@ -72,6 +83,8 @@ pub struct Status {
     pub track_id: Option<i64>,
     pub position: f64,
     pub ended: Option<EndReason>,
+    pub serial: u64,
+    pub followed: bool,
 }
 
 impl Engine {
@@ -86,6 +99,7 @@ impl Engine {
             ended: Mutex::new(None),
             format: Mutex::new((48000, 2)),
             speed: Mutex::new(1.0),
+            gap: Mutex::new(0.3),
         });
         let (ctl, rx) = unbounded();
         let ctl_change = ctl.clone();
@@ -161,7 +175,12 @@ impl Engine {
 
     /// Plays faster or slower at the same pitch. 1.0 leaves the sound untouched.
     pub fn set_speed(&self, speed: f64) {
-        let _ = self.ctl.send(Ctl::Speed(speed.clamp(0.5, 2.0)));
+        let _ = self.ctl.send(Ctl::Speed(speed.clamp(0.25, 2.0)));
+    }
+
+    /// Quiet between songs, in seconds. Silence the songs bring themselves counts towards it and is cut down to it.
+    pub fn set_gap(&self, seconds: f64) {
+        *self.inner.gap.lock() = if seconds.is_finite() { seconds.clamp(0.0, 5.0) } else { 0.3 };
     }
 
     pub fn sample_rate(&self) -> u32 {
@@ -178,14 +197,15 @@ impl Engine {
             b.pop_front();
         }
         let (track_id, position) = match b.front() {
-            Some(f) if f.start <= consumed => (Some(f.id), f.offset + (consumed - f.start) as f64 / per_sec * f.speed),
-            Some(f) => (Some(f.id), f.offset),
+            Some(f) if f.start <= consumed => (Some(f.id), (f.offset + (consumed - f.start) as f64 / per_sec * f.speed).max(0.0)),
+            Some(f) => (Some(f.id), f.offset.max(0.0)),
             None => (None, 0.0),
         };
+        let (serial, followed) = b.front().map_or((0, false), |f| (f.serial, f.followed));
         drop(b);
         let pushed = self.inner.pushed.load(Ordering::Acquire);
         let ended = if consumed >= pushed { self.inner.ended.lock().clone() } else { None };
-        Status { track_id, position, ended }
+        Status { track_id, position, ended, serial, followed }
     }
 
     pub fn clear_ended(&self) {
@@ -219,6 +239,15 @@ struct Decoder {
     buf: Vec<f32>,
     raw: Vec<f32>,
     converted: Vec<f32>,
+    /// Sound that just came out, before it is sorted into `buf` and `quiet`.
+    fresh: Vec<f32>,
+    /// Silence held back: it may turn out to be the end of the song.
+    quiet: Vec<f32>,
+    /// Still in the silence before a song that follows another.
+    leading: bool,
+    /// Seconds of the gap that the end of the last song already filled.
+    filled: f64,
+    serial: u64,
     /// The current source hit its end; hand over once `buf` is fully pushed.
     eof: bool,
 }
@@ -238,18 +267,30 @@ impl Decoder {
     fn reset(&mut self) {
         self.flush();
         self.buf.clear();
+        self.quiet.clear();
+        self.leading = false;
         self.cur = None;
         self.eof = false;
         self.inner.boundaries.lock().clear();
         *self.inner.ended.lock() = None;
     }
 
-    fn restart(&mut self, id: i64, path: PathBuf, start: f64) {
+    /// Plays from `start`. The same song at another place keeps its serial.
+    fn restart(&mut self, id: i64, path: PathBuf, start: f64, again: bool) {
+        let consumed = self.shared.consumed.load(Ordering::Acquire);
+        let kept = {
+            let b = self.inner.boundaries.lock();
+            b.iter().rev().find(|x| x.start <= consumed).or(b.front()).filter(|_| again).map(|b| (b.serial, b.followed))
+        };
         self.reset();
+        let (serial, followed) = kept.unwrap_or_else(|| {
+            self.serial += 1;
+            (self.serial, false)
+        });
         let fmt = *self.inner.format.lock();
         let speed = *self.inner.speed.lock();
         let pushed = self.inner.pushed.load(Ordering::Acquire);
-        self.inner.boundaries.lock().push_back(Boundary { start: pushed, id, path: path.clone(), offset: start, speed });
+        self.inner.boundaries.lock().push_back(Boundary { start: pushed, id, path: path.clone(), offset: start, speed, serial, followed });
         match open_current(id, path, start, fmt, speed) {
             Ok(c) => self.cur = Some(c),
             Err(error) => *self.inner.ended.lock() = Some(EndReason::Failed { id, error }),
@@ -265,7 +306,7 @@ impl Decoder {
             .rev()
             .find(|x| x.start <= consumed)
             .or(b.front())
-            .map(|x| (x.id, x.path.clone(), x.offset + consumed.saturating_sub(x.start) as f64 / (rate as f64 * ch as f64) * x.speed))
+            .map(|x| (x.id, x.path.clone(), (x.offset + consumed.saturating_sub(x.start) as f64 / (rate as f64 * ch as f64) * x.speed).max(0.0)))
     }
 
     fn handle(&mut self, mut cmds: Vec<Ctl>) {
@@ -281,11 +322,11 @@ impl Decoder {
         }
         for c in cmds {
             match c {
-                Ctl::Load { id, path, start } => self.restart(id, path, start),
+                Ctl::Load { id, path, start } => self.restart(id, path, start, false),
                 Ctl::Stop => self.reset(),
                 Ctl::Seek(secs) => {
                     if let Some((id, path, _)) = self.audible() {
-                        self.restart(id, path, secs);
+                        self.restart(id, path, secs, true);
                     }
                 }
                 Ctl::Speed(speed) => {
@@ -294,7 +335,7 @@ impl Decoder {
                     // Once the queue has run out there is nothing to continue.
                     let ended = self.inner.ended.lock().is_some();
                     if let (Some((id, path, pos)), false) = (at, ended) {
-                        self.restart(id, path, pos);
+                        self.restart(id, path, pos, true);
                     }
                 }
                 Ctl::Reconfigure(rate, ch) => {
@@ -302,7 +343,7 @@ impl Decoder {
                     let at = self.audible();
                     *self.inner.format.lock() = (rate, ch);
                     if let Some((id, path, pos)) = at {
-                        self.restart(id, path, pos);
+                        self.restart(id, path, pos, true);
                     }
                 }
             }
@@ -323,7 +364,9 @@ impl Decoder {
                 let start = self.inner.pushed.load(Ordering::Acquire);
                 match open_current(id, path.clone(), 0.0, fmt, speed) {
                     Ok(n) => {
-                        self.inner.boundaries.lock().push_back(Boundary { start, id, path, offset: 0.0, speed });
+                        self.inner.boundaries.lock().push_back(Boundary { start, id, path, offset: 0.0, speed, serial: self.serial + 1, followed: true });
+                        self.serial += 1;
+                        self.leading = true;
                         self.cur = Some(n);
                     }
                     Err(error) => *self.inner.ended.lock() = Some(EndReason::Failed { id, error }),
@@ -333,10 +376,51 @@ impl Decoder {
         }
     }
 
+    /// Puts what was just decoded in line to play, and cuts the silence between two songs to the chosen gap.
+    fn sort(&mut self) {
+        let (rate, ch) = *self.inner.format.lock();
+        let per_sec = rate as f64 * ch as f64;
+        let frames = |secs: f64| (secs.max(0.0) * rate as f64).round() as usize * ch;
+        let loud = |s: &f32| s.abs() > SILENT;
+        let gap = *self.inner.gap.lock();
+        if self.leading {
+            let first = self.fresh.iter().position(loud).map(|i| i / ch * ch);
+            let quiet_end = first.unwrap_or(self.fresh.len());
+            self.quiet.extend(self.fresh.drain(..quiet_end));
+            if first.is_none() && !self.eof && (self.quiet.len() as f64) < LONGEST_SILENCE * per_sec {
+                return;
+            }
+            let room = frames(gap - self.filled);
+            let kept = room.min(self.quiet.len());
+            let (cut, wait) = (self.quiet.len() - kept, room - kept);
+            self.buf.extend(std::iter::repeat(0.0).take(wait));
+            self.buf.extend(self.quiet.drain(cut..));
+            self.quiet.clear();
+            if let Some(b) = self.inner.boundaries.lock().back_mut() {
+                b.offset += (cut as f64 - wait as f64) / per_sec * b.speed;
+            }
+            self.leading = false;
+        }
+        if let Some(last) = self.fresh.iter().rposition(loud) {
+            let end = (last / ch + 1) * ch;
+            self.buf.append(&mut self.quiet);
+            self.buf.extend(self.fresh.drain(..end.min(self.fresh.len())));
+        }
+        self.quiet.append(&mut self.fresh);
+        if self.eof {
+            let kept = frames(gap).min(self.quiet.len());
+            self.filled = kept as f64 / per_sec;
+            self.buf.extend(self.quiet.drain(..kept));
+            self.quiet.clear();
+        } else if self.quiet.len() as f64 > LONGEST_SILENCE * per_sec {
+            self.buf.append(&mut self.quiet);
+        }
+    }
+
     fn run(mut self, rx: Receiver<Ctl>) {
         loop {
             let mut cmds = Vec::new();
-            if self.cur.is_none() && self.buf.is_empty() {
+            if self.cur.is_none() && self.buf.is_empty() && !self.eof {
                 match rx.recv() {
                     Ok(c) => cmds.push(c),
                     Err(_) => return,
@@ -375,7 +459,7 @@ impl Decoder {
 
             let Some(c) = self.cur.as_mut() else { continue };
             self.raw.clear();
-            let out = if c.stretch.is_some() { &mut self.converted } else { &mut self.buf };
+            let out = if c.stretch.is_some() { &mut self.converted } else { &mut self.fresh };
             match c.source.read(&mut self.raw) {
                 Ok(true) => c.conv.push(&self.raw, out),
                 Ok(false) | Err(_) => {
@@ -384,12 +468,13 @@ impl Decoder {
                 }
             }
             if let Some(s) = c.stretch.as_mut() {
-                s.push(&self.converted, &mut self.buf);
+                s.push(&self.converted, &mut self.fresh);
                 self.converted.clear();
                 if self.eof {
-                    s.flush(&mut self.buf);
+                    s.flush(&mut self.fresh);
                 }
             }
+            self.sort();
         }
     }
 }
@@ -410,6 +495,11 @@ fn decode_loop(
         buf: Vec::with_capacity(16384),
         raw: Vec::with_capacity(16384),
         converted: Vec::new(),
+        fresh: Vec::new(),
+        quiet: Vec::new(),
+        leading: false,
+        filled: 0.0,
+        serial: 0,
         eof: false,
     }
     .run(rx);
@@ -529,7 +619,7 @@ mod device_tests {
         assert_eq!(engine.boost(), 3.0);
         engine.load(1, file, 0.0, true);
         wait_for(&engine, 3.0, |s| s.position > 0.3);
-        for speed in [1.5, 0.5, 1.0] {
+        for speed in [1.5, 0.25, 2.0, 1.0] {
             let before = engine.status().position;
             engine.set_speed(speed);
             std::thread::sleep(Duration::from_millis(700));
@@ -541,5 +631,48 @@ mod device_tests {
             assert!((real - speed).abs() < 0.12, "{speed}x plays at {real}x");
         }
         engine.stop();
+    }
+
+    /// Silent check on the real output: the same song with 1 s of quiet at both ends, played twice
+    /// in a row, with the chosen gap between.
+    #[test]
+    #[ignore]
+    fn gap_between_songs() {
+        let (rate, path) = (44100usize, std::env::temp_dir().join("crate-gap.wav"));
+        let mut pcm: Vec<u8> = Vec::new();
+        for i in 0..rate * 4 {
+            let on = (rate..rate * 3).contains(&i);
+            let v = if on { ((i as f32 * 0.05).sin() * 9000.0) as i16 } else { 0 };
+            pcm.extend(v.to_le_bytes());
+        }
+        let mut wav = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
+        wav[4..8].copy_from_slice(&(36 + pcm.len() as u32).to_le_bytes());
+        wav.extend((rate as u32).to_le_bytes());
+        wav.extend((rate as u32 * 2).to_le_bytes());
+        wav.extend(b"\x02\0\x10\0data");
+        wav.extend((pcm.len() as u32).to_le_bytes());
+        wav.extend(pcm);
+        std::fs::write(&path, wav).unwrap();
+
+        let engine = Engine::new(None);
+        engine.set_volume(0.0);
+        let p = path.clone();
+        engine.set_provider(Arc::new(move |_| Some((1, p.clone()))));
+        for gap in [0.0, 0.5, 2.5] {
+            engine.set_gap(gap);
+            engine.load(1, path.clone(), 0.0, true);
+            std::thread::sleep(Duration::from_millis(300));
+            let first = engine.status();
+            // From 2.5 s into the song (0.5 s of sound left) to 1.25 s into the next time.
+            wait_for(&engine, 6.0, |s| s.position >= 2.5);
+            let t = Instant::now();
+            let s = wait_for(&engine, 9.0, |s| s.serial == first.serial + 1 && s.position >= 1.25);
+            assert!(s.followed && !first.followed, "the same song again counts as a new start");
+            let took = t.elapsed().as_secs_f64() - 0.75;
+            println!("gap {gap}: heard {took:.2} s of quiet");
+            assert!((took - gap).abs() < 0.2, "gap {gap} took {took}");
+        }
+        engine.stop();
+        let _ = std::fs::remove_file(path);
     }
 }

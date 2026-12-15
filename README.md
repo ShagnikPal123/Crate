@@ -7,8 +7,8 @@ Point Crate at a folder (or drop one onto the window). It finds every song, work
 ## Features
 
 - **Plays almost anything:** MP3, FLAC, WAV, AAC/M4A, ALAC, OGG Vorbis and AIFF built in. Opus, WMA, APE, WavPack and more work when FFmpeg is installed.
-- **Sound quality:** a Rust audio engine with 32-bit float output, gapless playback, high-quality resampling only when the device needs it, and a 10-band equalizer with presets. Pick the speakers or headphones to play through from the player bar or Settings.
-- **Speed and volume boost:** play at 0.5× to 2× without changing the pitch, and boost quiet music up to 300%. A limiter keeps boosted music from crackling.
+- **Sound quality:** a Rust audio engine with 32-bit float output, gapless playback or a gap you choose, high-quality resampling only when the device needs it, and a 10-band equalizer with presets. Pick the speakers or headphones to play through from the player bar or Settings.
+- **Speed and volume boost:** play at 0.25× to 2× without changing the pitch, and boost quiet music up to 300%. A limiter keeps boosted music from crackling.
 - **Knows your music:** reads tags and embedded art, falls back to folder images and smart filename parsing ("Artist - Title (Official Video)" → *Artist*, *Title*), and can look up missing info and covers from the free MusicBrainz and Cover Art Archive databases.
 - **Suggestions from your own library:** daily mixes, "Because you listened to…", song radio and rediscoveries, all built only from songs you have.
 - **Synced lyrics** from `.lrc` files, embedded tags or LRCLIB, with click-to-seek. Lyrics in another alphabet (Korean, Japanese, Chinese, Russian and more) can show their English meaning below, beside or first, or not at all. Choose in Settings.
@@ -64,7 +64,7 @@ cargo test -- --ignored --nocapture
 
 ## Privacy
 
-Your library stays on your computer unless you choose to publish it to your own site with [Crate Web](web/README.md). Crate keeps its database and artwork cache in your app-data folder (`%APPDATA%\app.crate.player`) and the desktop app never uploads or moves your files. When online lookup is on (you can turn it off in Settings), only the artist, title and album names of songs missing info are sent to MusicBrainz, Cover Art Archive and LRCLIB. If lyrics are in another alphabet and translation is on, those lyric lines are sent to [MyMemory](https://mymemory.translated.net) to be translated.
+Your library stays on your computer unless you choose to publish it to your own site with [Crate Web](web/README.md). Crate keeps its database and artwork cache in your app-data folder (`%APPDATA%\app.crate.player`) and the desktop app never uploads your files, unless you connect your own site in Settings. It only moves a file when you delete a song, and then to the Recycle Bin. When online lookup is on (you can turn it off in Settings), only the artist, title and album names of songs missing info are sent to MusicBrainz, Cover Art Archive and LRCLIB. If lyrics are in another alphabet and translation is on, those lyric lines are sent to [MyMemory](https://mymemory.translated.net) to be translated.
 
 ## Project layout
 

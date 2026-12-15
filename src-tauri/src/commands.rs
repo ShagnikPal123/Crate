@@ -7,7 +7,7 @@ use crate::library::db::{now, Folder, Playlist, Track};
 use crate::library::ScanJob;
 use crate::lyrics::Lyrics;
 use crate::player::{PlayerState, QueueView};
-use crate::queue::Repeat;
+use crate::queue::{Place, Repeat};
 use crate::suggest::Section;
 use crate::AppState;
 use serde::Serialize;
@@ -148,8 +148,8 @@ pub fn set_shuffle(s: State<AppState>, on: bool) {
 }
 
 #[tauri::command]
-pub fn set_repeat(s: State<AppState>, mode: Repeat) {
-    s.player.set_repeat(mode);
+pub fn set_repeat(s: State<AppState>, mode: Repeat, times: Option<u32>) {
+    s.player.set_repeat(mode, times);
 }
 
 #[tauri::command]
@@ -163,8 +163,73 @@ pub fn get_queue(s: State<AppState>) -> QueueView {
 }
 
 #[tauri::command]
-pub fn add_to_queue(s: State<AppState>, ids: Vec<i64>, next: bool) {
-    s.player.add(&ids, next);
+pub fn add_to_queue(s: State<AppState>, ids: Vec<i64>, place: Place) {
+    s.player.add(&ids, place);
+}
+
+#[tauri::command]
+pub fn move_in_queue(s: State<AppState>, from: usize, to: usize) {
+    s.player.shift(from, to);
+}
+
+#[tauri::command]
+pub fn prioritize_in_queue(s: State<AppState>, index: usize, top: bool) {
+    s.player.prioritize(index, top);
+}
+
+/// Moves the songs' files to the Recycle Bin and takes them out of Crate.
+#[tauri::command(async)]
+pub fn delete_songs(s: State<AppState>, ids: Vec<i64>) -> R<usize> {
+    let (done, errors) = crate::delete_songs(&s.lib, &s.player, &ids);
+    (s.on_library_changed)();
+    let _ = s.site_tx.send(crate::site::Job::Auto);
+    match errors.first() {
+        Some(e) => Err(e.clone()),
+        None => Ok(done),
+    }
+}
+
+// ---------------- your site ----------------
+
+#[tauri::command(async)]
+pub fn get_site(s: State<AppState>) -> crate::site::SiteInfo {
+    crate::site::info(&s.lib)
+}
+
+/// Checks the address and key before keeping them. The key goes to Windows' own password store.
+#[tauri::command(async)]
+pub fn set_site(s: State<AppState>, url: String, key: String) -> R<()> {
+    crate::site::connect(&s.lib, &url, &key)?;
+    let _ = s.site_tx.send(crate::site::Job::Check);
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn forget_site(s: State<AppState>) {
+    crate::site::disconnect(&s.lib);
+}
+
+#[tauri::command]
+pub fn send_to_site(s: State<AppState>) {
+    let _ = s.site_tx.send(crate::site::Job::Send);
+}
+
+// ---------------- what you enjoy ----------------
+
+/// The songs you seem to enjoy most, with how much compared to the first.
+#[tauri::command(async)]
+pub fn get_favorites(s: State<AppState>) -> R<Vec<(i64, f64)>> {
+    let all = s.lib.db.all_tracks().map_err(e)?;
+    let mut list: Vec<(i64, f64)> = crate::suggest::taste(&all, &s.lib.db.habits()).into_iter().filter(|x| x.1 >= 1.0).collect();
+    list.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    list.truncate(5);
+    let most = list.first().map_or(1.0, |x| x.1);
+    Ok(list.into_iter().map(|(id, v)| (id, v / most)).collect())
+}
+
+#[tauri::command(async)]
+pub fn forget_habits(s: State<AppState>) {
+    s.lib.db.forget_habits();
 }
 
 #[tauri::command]
@@ -220,6 +285,9 @@ pub fn delete_playlist(s: State<AppState>, id: i64) -> R<()> {
 #[tauri::command(async)]
 pub fn add_to_playlist(s: State<AppState>, id: i64, ids: Vec<i64>) -> R<()> {
     let mut cur = s.lib.db.playlist_track_ids(id).map_err(e)?;
+    for id in &ids {
+        s.lib.db.learn(*id, "added", 1.0);
+    }
     cur.extend(ids);
     s.lib.db.set_playlist_tracks(id, &cur).map_err(e)
 }
@@ -263,7 +331,7 @@ pub async fn get_translation(app: AppHandle, id: i64) -> R<std::collections::Has
 pub fn get_home(s: State<AppState>) -> R<Vec<Section>> {
     let all = s.lib.db.all_tracks().map_err(e)?;
     let plays = s.lib.db.recent_plays(2000).map_err(e)?;
-    Ok(crate::suggest::home(&all, &plays, now()))
+    Ok(crate::suggest::home(&all, &crate::suggest::taste(&all, &s.lib.db.habits()), &plays, now()))
 }
 
 #[tauri::command(async)]
@@ -272,7 +340,7 @@ pub fn get_radio(s: State<AppState>, id: i64) -> R<Vec<i64>> {
     let plays = s.lib.db.recent_plays(5000).map_err(e)?;
     let seed = all.iter().find(|t| t.id == id).ok_or("not found")?;
     let co = crate::suggest::coplay(&plays, id);
-    Ok(crate::suggest::radio(seed, &all, &co, 60, now() as u64))
+    Ok(crate::suggest::radio(seed, &all, &crate::suggest::taste(&all, &s.lib.db.habits()), &co, 60, now() as u64))
 }
 
 // ---------------- settings & system ----------------
@@ -281,12 +349,18 @@ pub fn get_radio(s: State<AppState>, id: i64) -> R<Vec<i64>> {
 pub fn get_settings(s: State<AppState>) -> HashMap<String, String> {
     let mut m = s.lib.db.all_settings();
     m.remove("session");
+    m.retain(|k, _| !k.starts_with("site_") || k == "site_auto");
     m
 }
 
 #[tauri::command]
 pub fn set_setting(s: State<AppState>, key: String, value: String) {
+    // The address your key goes to only changes in set_site, together with the key.
+    if key.starts_with("site_") && key != "site_auto" {
+        return;
+    }
     s.lib.db.set_setting(&key, &value);
+    s.player.apply_setting(&key);
     if key == "online_lookup" && value != "0" {
         let _ = s.identify_tx.send(());
     }

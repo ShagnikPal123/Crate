@@ -26,6 +26,14 @@ const db = new DatabaseSync(dbPath, { readOnly: true });
 const rows = db.prepare(`SELECT t.*, a.color, (SELECT COUNT(*) FROM plays WHERE track_id = t.id) plays
   FROM tracks t LEFT JOIN art a ON a.hash = t.art ORDER BY artist, album, disc_no, track_no, title`).all();
 
+/** What Crate on the PC measured and learned, if it has: silence at both ends, and how much you enjoy a song. */
+const extra = (sql, ...args) => { try { return db.prepare(sql).get(...args); } catch { return undefined; /* an older Crate */ } };
+function measured(t) {
+  const f = extra("SELECT head, tail FROM sent_files WHERE path = ?", t.path), h = extra("SELECT * FROM habits WHERE track_id = ?", t.id);
+  const taste = h ? Math.min(12, h.seconds / (t.duration || 200)) * 0.5 + Math.min(12, h.finished) * 0.4 + Math.min(6, h.repeats) + Math.min(5, h.added) * 0.8 - Math.min(8, h.skipped) * 0.9 : 0;
+  return { head: f?.head ?? null, tail: f?.tail ?? null, taste };
+}
+
 const local = new Map(); // remote name -> { path, size }
 const tracks = [];
 const sources = new Map(); // remote name of a song -> its database row
@@ -51,7 +59,7 @@ for (const t of rows) {
   tracks.push({
     id: t.id, file, art: artFile(`${t.art}_s.jpg`), artBig: artFile(`${t.art}.jpg`), color: /^#[a-f0-9]{6}$/i.test(t.color ?? "") ? t.color : null,
     title: t.title, artist: t.artist, album: t.album, albumArtist: t.album_artist, genre: t.genre, year: t.year, trackNo: t.track_no, discNo: t.disc_no,
-    duration: t.duration, liked: !!t.liked, addedAt: t.added_at, plays: t.plays,
+    duration: t.duration, liked: !!t.liked, addedAt: t.added_at, plays: t.plays, ...measured(t),
   });
 }
 

@@ -190,7 +190,7 @@
     display: grid;
     place-items: center;
     color: #fff;
-    background: linear-gradient(135deg, #ff7a5c, #b8338a 60%, #4b2bbd);
+    background: linear-gradient(135deg, #ff5266, #b8338a 60%, #4b2bbd);
   }
   .qplay {
     position: absolute;

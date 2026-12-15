@@ -3,11 +3,12 @@
 
   let value = $state("");
   let input = $state<HTMLInputElement>();
+  let yes = $state<HTMLButtonElement>();
 
   $effect(() => {
     if (store.dialog) {
       value = store.dialog.value;
-      queueMicrotask(() => input?.select());
+      queueMicrotask(() => (store.dialog?.text ? yes?.focus() : input?.select()));
     }
   });
 
@@ -24,10 +25,12 @@
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <form class="dialog" onsubmit={submit} onkeydown={(e) => e.key === "Escape" && (store.dialog = null)}>
       <h2>{store.dialog.title}</h2>
+      {#if store.dialog.text}<p>{store.dialog.text}</p>{:else}
       <input bind:this={input} bind:value aria-label={store.dialog.title} maxlength="100" />
+      {/if}
       <div class="actions">
         <button type="button" class="pill" onclick={() => (store.dialog = null)}>Cancel</button>
-        <button type="submit" class="pill primary">{store.dialog.confirm}</button>
+        <button type="submit" class="pill primary" bind:this={yes}>{store.dialog.confirm}</button>
       </div>
     </form>
   </div>
@@ -56,6 +59,12 @@
   }
   h2 {
     font-size: 20px;
+  }
+  p {
+    margin: 0;
+    color: var(--text-2);
+    font-size: 14px;
+    line-height: 1.5;
   }
   input {
     height: 40px;

@@ -6,6 +6,7 @@ mod lyrics;
 mod media;
 mod player;
 mod queue;
+mod site;
 mod suggest;
 mod translate;
 
@@ -13,6 +14,7 @@ use crossbeam_channel::Sender;
 use library::{Library, ScanJob, Watcher};
 use player::Player;
 use souvlaki::{MediaControlEvent, SeekDirection};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -29,6 +31,26 @@ pub struct AppState {
     pub watcher: Watcher,
     pub data_dir: PathBuf,
     pub on_library_changed: Arc<dyn Fn() + Send + Sync>,
+    pub site_tx: Sender<site::Job>,
+}
+
+/// Moves songs to the Recycle Bin and takes them out of the library and the queue.
+/// Returns how many went, and what went wrong with the rest.
+pub fn delete_songs(lib: &Library, player: &Player, ids: &[i64]) -> (usize, Vec<String>) {
+    let (mut gone, mut errors) = (HashSet::new(), Vec::new());
+    let files: Vec<(i64, PathBuf)> = ids.iter().filter_map(|id| Some((*id, lib.db.track_path(*id)?))).collect();
+    // First out of the queue, so nothing is still reading the file.
+    player.forget(&files.iter().map(|f| f.0).collect());
+    for (id, path) in files {
+        match path.exists().then(|| trash::delete(&path)) {
+            Some(Err(e)) => errors.push(format!("Couldn't delete {}: {e}", path.display())),
+            _ => drop(gone.insert(id)),
+        }
+    }
+    if let Err(e) = lib.db.delete_tracks(&gone.iter().copied().collect::<Vec<_>>()) {
+        errors.push(e.to_string());
+    }
+    (gone.len(), errors)
 }
 
 /// Saves the session and exits the whole app, closing every window.
@@ -115,10 +137,12 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             let _ = h.emit("scan-progress", p);
         }
     });
-    let (c2, itx) = (changed.clone(), identify_tx.clone());
+    let site_tx = site::spawn(lib.clone(), player.clone(), handle.clone(), changed.clone());
+    let (c2, itx, stx) = (changed.clone(), identify_tx.clone(), site_tx.clone());
     let done: library::DoneFn = Arc::new(move || {
         c2();
         let _ = itx.send(());
+        let _ = stx.send(site::Job::Auto);
     });
     let scan_tx = library::spawn_scanner(lib.clone(), progress, done);
 
@@ -201,6 +225,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         watcher,
         data_dir,
         on_library_changed: changed,
+        site_tx,
     });
     Ok(())
 }
@@ -273,6 +298,15 @@ pub fn run() {
             commands::add_to_queue,
             commands::jump_queue,
             commands::remove_from_queue,
+            commands::move_in_queue,
+            commands::prioritize_in_queue,
+            commands::delete_songs,
+            commands::get_site,
+            commands::set_site,
+            commands::forget_site,
+            commands::send_to_site,
+            commands::get_favorites,
+            commands::forget_habits,
             commands::get_eq,
             commands::set_eq,
             commands::get_spectrum,

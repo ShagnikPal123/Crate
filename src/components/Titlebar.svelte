@@ -52,7 +52,7 @@
 
   <div class="center" data-tauri-drag-region>
     <button class="home" class:on={store.route.name === "home"} aria-label="Home" title="Home" onclick={() => store.go({ name: "home" })}>
-      <Icon name="home" size={20} />
+      <Icon name={store.route.name === "home" ? "home-fill" : "home"} size={20} />
     </button>
     <label class="search" class:on={store.route.name === "search"}>
       <Icon name="search" size={18} />

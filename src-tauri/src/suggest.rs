@@ -1,6 +1,6 @@
 //! Offline suggestions built only from the user's own library and listening history.
 
-use crate::library::db::Track;
+use crate::library::db::{Habits, Track};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use serde::Serialize;
@@ -88,12 +88,68 @@ fn artist_names(tracks: &[&Track], n: usize) -> String {
     }
 }
 
-/// Weighted shuffle: liked and often-played tracks surface more, with variety per artist.
-fn mix_order(mut tracks: Vec<&Track>, rng: &mut StdRng, limit: usize) -> Vec<i64> {
+pub type Taste = HashMap<i64, f64>;
+
+/// What listening says about one song, apart from likes and plays. The website adds those itself.
+pub fn habit_score(h: &Habits, duration: f64) -> f64 {
+    let length = if duration > 0.0 { duration } else { 200.0 };
+    (h.seconds / length).min(12.0) * 0.5 + h.finished.min(12.0) * 0.4 + h.repeats.min(6.0) + h.added.min(5.0) * 0.8 - h.skipped.min(8.0) * 0.9
+}
+
+/// How much you seem to enjoy each song. Songs you have not played yet borrow a little from their artist and genre.
+pub fn taste(all: &[Track], habits: &HashMap<i64, Habits>) -> Taste {
+    let groups = |t: &Track| {
+        let artist = (!t.artist.is_empty()).then(|| format!("a:{}", t.artist.to_lowercase()));
+        let genre = primary_genre(&t.genre).map(|g| format!("g:{}", g.to_lowercase()));
+        artist.into_iter().chain(genre).collect::<Vec<_>>()
+    };
+    let own: Taste = all
+        .iter()
+        .map(|t| {
+            let learned = habits.get(&t.id).map_or(0.0, |h| habit_score(h, t.duration));
+            (t.id, learned + if t.liked { 3.0 } else { 0.0 } + (t.plays as f64).ln_1p() * 0.7)
+        })
+        .collect();
+    let mut sums: HashMap<String, (f64, f64)> = HashMap::new();
+    for t in all {
+        for g in groups(t) {
+            let s = sums.entry(g).or_default();
+            s.0 += own[&t.id];
+            s.1 += 1.0;
+        }
+    }
+    all.iter()
+        .map(|t| {
+            let near: Vec<f64> = groups(t).iter().map(|g| sums[g].0 / sums[g].1).collect();
+            let borrowed = if near.is_empty() { 0.0 } else { near.iter().sum::<f64>() / near.len() as f64 };
+            (t.id, own[&t.id] + borrowed * 0.5)
+        })
+        .collect()
+}
+
+/// Songs by chance, where the ones you enjoy come up more often and every other song still can.
+pub fn picks(all: &[Track], taste: &Taste, not: &HashSet<i64>, like: Option<&Track>, n: usize) -> Vec<i64> {
+    let mut rng = rand::thread_rng();
+    let mut scored: Vec<(f64, i64)> = all
+        .iter()
+        .filter(|t| !not.contains(&t.id))
+        .map(|t| {
+            let artist = like.is_some_and(|l| !l.artist.is_empty() && l.artist.eq_ignore_ascii_case(&t.artist));
+            let genre = like.is_some_and(|l| primary_genre(&l.genre).is_some() && primary_genre(&l.genre) == primary_genre(&t.genre));
+            let w = 1.0 + taste.get(&t.id).copied().unwrap_or(0.0).max(0.0) * 0.7 + if artist { 2.0 } else { 0.0 } + if genre { 1.5 } else { 0.0 };
+            (rng.gen::<f64>().powf(1.0 / w), t.id)
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    scored.into_iter().take(n).map(|s| s.1).collect()
+}
+
+/// Weighted shuffle: songs you enjoy surface more, with variety per artist.
+fn mix_order(mut tracks: Vec<&Track>, taste: &Taste, rng: &mut StdRng, limit: usize) -> Vec<i64> {
     let mut scored: Vec<(f64, &Track)> = tracks
         .drain(..)
         .map(|t| {
-            let w = 1.0 + (t.plays as f64).ln_1p() + if t.liked { 1.5 } else { 0.0 };
+            let w = 1.0 + taste.get(&t.id).copied().unwrap_or(0.0).max(0.0) * 0.7;
             (rng.gen::<f64>().powf(1.0 / w), t)
         })
         .collect();
@@ -118,7 +174,7 @@ fn mix_order(mut tracks: Vec<&Track>, rng: &mut StdRng, limit: usize) -> Vec<i64
 }
 
 /// "Song radio": tracks most like `seed`, seed first.
-pub fn radio(seed: &Track, all: &[Track], coplay: &HashMap<i64, u32>, limit: usize, rng_seed: u64) -> Vec<i64> {
+pub fn radio(seed: &Track, all: &[Track], taste: &Taste, coplay: &HashMap<i64, u32>, limit: usize, rng_seed: u64) -> Vec<i64> {
     let mut rng = StdRng::seed_from_u64(rng_seed);
     let sg = genre_tokens(&seed.genre);
     let mut scored: Vec<(f64, &Track)> = all
@@ -143,9 +199,7 @@ pub fn radio(seed: &Track, all: &[Track], coplay: &HashMap<i64, u32>, limit: usi
                 s += if d <= 3 { 2.0 } else if d <= 8 { 1.0 } else { 0.0 };
             }
             s += (*coplay.get(&t.id).unwrap_or(&0) as f64).min(3.0) * 0.7;
-            if t.liked {
-                s += 0.5;
-            }
+            s += (taste.get(&t.id).copied().unwrap_or(0.0) * 0.25).clamp(-1.0, 2.0);
             s += rng.gen::<f64>() * 1.5;
             (s, t)
         })
@@ -208,7 +262,7 @@ fn artist_card(name: &str, tracks: &[&Track]) -> Card {
 
 /// The Home groups. The same library, history and day always give the same cards in the same
 /// order, so nothing moves around between reloads. (That is why these maps are sorted.)
-pub fn home(all: &[Track], plays: &[(i64, i64)], now: i64) -> Vec<Section> {
+pub fn home(all: &[Track], taste: &Taste, plays: &[(i64, i64)], now: i64) -> Vec<Section> {
     if all.is_empty() {
         return vec![];
     }
@@ -265,6 +319,22 @@ pub fn home(all: &[Track], plays: &[(i64, i64)], now: i64) -> Vec<Section> {
         });
     }
 
+    // The songs you enjoy most, judging by how you listen.
+    let mut loved: Vec<&Track> = all.iter().filter(|t| taste.get(&t.id).is_some_and(|s| *s >= 2.5)).collect();
+    if loved.len() >= 5 {
+        loved.sort_by(|a, b| taste[&b.id].total_cmp(&taste[&a.id]).then(a.id.cmp(&b.id)));
+        loved.truncate(40);
+        made.push(Card {
+            kind: "mix".into(),
+            id: "mix:favorites".into(),
+            title: "Your Favorites".into(),
+            subtitle: "Picked from how you listen".into(),
+            track_ids: mix_order(loved.clone(), taste, &mut rng, 40),
+            art: collage(&loved),
+            color: loved.iter().find_map(|t| t.color.clone()),
+        });
+    }
+
     let mut genres: BTreeMap<String, Vec<&Track>> = BTreeMap::new();
     for t in all {
         if let Some(g) = primary_genre(&t.genre) {
@@ -279,7 +349,7 @@ pub fn home(all: &[Track], plays: &[(i64, i64)], now: i64) -> Vec<Section> {
     genre_rank.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
     for (g, _) in genre_rank.iter().take(6) {
         let ts = genres[g].clone();
-        let ids = mix_order(ts.clone(), &mut rng, 50);
+        let ids = mix_order(ts.clone(), taste, &mut rng, 50);
         let picked: Vec<&Track> = ids.iter().filter_map(|id| by_id.get(id).copied()).collect();
         made.push(Card {
             kind: "mix".into(),
@@ -301,7 +371,7 @@ pub fn home(all: &[Track], plays: &[(i64, i64)], now: i64) -> Vec<Section> {
         });
         for (name, _) in top.into_iter().take(4) {
             let seed = artists[name][0];
-            let ids = radio(seed, all, &HashMap::new(), 50, (now / DAY) as u64);
+            let ids = radio(seed, all, taste, &HashMap::new(), 50, (now / DAY) as u64);
             let picked: Vec<&Track> = ids.iter().filter_map(|id| by_id.get(id).copied()).collect();
             made.push(Card {
                 kind: "mix".into(),
@@ -316,7 +386,7 @@ pub fn home(all: &[Track], plays: &[(i64, i64)], now: i64) -> Vec<Section> {
     }
     let liked: Vec<&Track> = all.iter().filter(|t| t.liked).collect();
     if liked.len() >= 5 {
-        let ids = mix_order(liked.clone(), &mut rng, 60);
+        let ids = mix_order(liked.clone(), taste, &mut rng, 60);
         made.push(Card {
             kind: "mix".into(),
             id: "mix:liked".into(),
@@ -332,7 +402,7 @@ pub fn home(all: &[Track], plays: &[(i64, i64)], now: i64) -> Vec<Section> {
         .filter(|t| (t.plays > 0 && t.last_played.map(|l| l < now - 60 * DAY).unwrap_or(false)) || (t.liked && t.plays == 0))
         .collect();
     if stale.len() >= 5 {
-        let ids = mix_order(stale.clone(), &mut rng, 40);
+        let ids = mix_order(stale.clone(), taste, &mut rng, 40);
         let picked: Vec<&Track> = ids.iter().filter_map(|id| by_id.get(id).copied()).collect();
         made.push(Card {
             kind: "mix".into(),
@@ -405,7 +475,7 @@ pub fn home(all: &[Track], plays: &[(i64, i64)], now: i64) -> Vec<Section> {
     let cards: Vec<Card> = ds
         .iter()
         .map(|d| {
-            let ids = mix_order(decades[d].clone(), &mut rng, 50);
+            let ids = mix_order(decades[d].clone(), taste, &mut rng, 50);
             let picked: Vec<&Track> = ids.iter().filter_map(|id| by_id.get(id).copied()).collect();
             Card {
                 kind: "mix".into(),
@@ -466,16 +536,16 @@ mod tests {
         for i in 20..40 {
             lib.push(t(i, &format!("J{i}"), "Jazz", 1960));
         }
-        let r = radio(&lib[0], &lib, &HashMap::new(), 10, 7);
+        let r = radio(&lib[0], &lib, &Taste::new(), &HashMap::new(), 10, 7);
         assert_eq!(r[0], 1);
         assert!(r[1..].iter().all(|id| *id < 20), "{r:?}");
     }
 
     #[test]
     fn home_on_fresh_library() {
-        assert!(home(&[], &[], 0).is_empty());
+        assert!(home(&[], &Taste::new(), &[], 0).is_empty());
         let lib: Vec<Track> = (1..30).map(|i| t(i, &format!("Artist {}", i % 5), "Pop", 2000 + (i as i32 % 3))).collect();
-        let s = home(&lib, &[], 1_700_000_000);
+        let s = home(&lib, &Taste::new(), &[], 1_700_000_000);
         assert!(s.iter().any(|s| s.id == "made"));
         assert!(s.iter().any(|s| s.id == "recent"));
     }
@@ -488,11 +558,26 @@ mod tests {
                 .map(|i| Track { added_at: 5, ..t(i, &format!("Artist {}", i % 12), genre, 2000 + (i as i32 % 30)) })
                 .collect();
             let plays: Vec<(i64, i64)> = (1..60).map(|i| (i, 1_700_000_000 - i)).collect();
-            let cards = || serde_json::to_string(&home(&lib, &plays, 1_700_000_000)).unwrap();
+            let cards = || serde_json::to_string(&home(&lib, &taste(&lib, &HashMap::new()), &plays, 1_700_000_000)).unwrap();
             let first = cards();
             for _ in 0..20 {
                 assert_eq!(cards(), first);
             }
         }
+    }
+
+    #[test]
+    fn songs_you_enjoy_come_up_more_but_every_song_can() {
+        let lib: Vec<Track> = (1..=10).map(|i| t(i, &format!("A{i}"), "", 2000)).collect();
+        let good = Habits { seconds: 1000.0, finished: 5.0, repeats: 1.0, ..Default::default() };
+        let habits = HashMap::from([(1, good), (2, Habits { skipped: 5.0, ..Default::default() })]);
+        let taste = taste(&lib, &habits);
+        assert!(taste[&1] > 4.0 && taste[&2] < 0.0);
+        let mut counts: HashMap<i64, usize> = HashMap::new();
+        for _ in 0..3000 {
+            *counts.entry(picks(&lib, &taste, &HashSet::from([10]), None, 1)[0]).or_default() += 1;
+        }
+        assert!(counts[&1] > counts[&3] * 2, "{counts:?}");
+        assert_eq!(counts.len(), 9, "all but the one that was ruled out");
     }
 }

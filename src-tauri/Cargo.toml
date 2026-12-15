@@ -37,6 +37,9 @@ rand = "0.8"
 log = "0.4"
 souvlaki = "0.8"
 which = "7"
+sha2 = "0.10"
+trash = "5"
+keyring = { version = "3", features = ["windows-native", "apple-native", "linux-native"] }
 
 [profile.release]
 opt-level = 3

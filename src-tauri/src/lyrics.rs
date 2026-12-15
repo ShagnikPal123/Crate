@@ -76,7 +76,7 @@ fn read_text(path: &Path) -> Option<String> {
     })
 }
 
-fn from_text(text: &str, source: &str) -> Lyrics {
+pub fn from_text(text: &str, source: &str) -> Lyrics {
     match parse_lrc(text) {
         Some(lines) => Lyrics { synced: Some(lines), plain: None, source: source.into() },
         None => Lyrics { synced: None, plain: Some(text.trim().to_string()), source: source.into() },

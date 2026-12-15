@@ -44,6 +44,11 @@
     edit: "M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4",
     sparkle: "M12 3.5l1.8 5 5 1.8-5 1.8-1.8 5-1.8-5-5-1.8 5-1.8zM18.5 16l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z",
     sort: "M7 4v16M3.5 16.5 7 20l3.5-3.5M17 20V4M13.5 7.5 17 4l3.5 3.5",
+    up: "M12 19.5V5M5.5 11.5 12 5l6.5 6.5",
+    top: "M12 20V8.5M6 14.5l6-6 6 6M5 4h14",
+    end: "M12 4v11.5M6 9.5l6 6 6-6M5 20h14",
+    handle: "M4.5 9h15M4.5 15h15",
+    phone: "M8 3h8a1.5 1.5 0 0 1 1.5 1.5v15A1.5 1.5 0 0 1 16 21H8a1.5 1.5 0 0 1-1.5-1.5v-15A1.5 1.5 0 0 1 8 3zM11 18h2",
     drop: "M12 4v11M7.5 10.5 12 15l4.5-4.5M4.5 15.5v3a1.5 1.5 0 0 0 1.5 1.5h12a1.5 1.5 0 0 0 1.5-1.5v-3",
   };
   const FILL: Record<string, string> = {
@@ -51,6 +56,7 @@
     pause: "M7 4.5h3.2v15H7zM13.8 4.5H17v15h-3.2z",
     next: "M5.5 5.6v12.8a.8.8 0 0 0 1.3.6l8.7-6.4a.8.8 0 0 0 0-1.2L6.8 5a.8.8 0 0 0-1.3.6zM16.8 5h2.4v14h-2.4z",
     prev: "M18.5 5.6v12.8a.8.8 0 0 1-1.3.6l-8.7-6.4a.8.8 0 0 1 0-1.2L17.2 5a.8.8 0 0 1 1.3.6zM4.8 5h2.4v14H4.8z",
+    "home-fill": "M3.5 10.5 12 3.8l8.5 6.7V20a1 1 0 0 1-1 1h-4.8v-6.2H9.3V21H4.5a1 1 0 0 1-1-1z",
     "heart-fill": "M12 20.3s-7.8-4.6-8.9-10A4.9 4.9 0 0 1 12 6.6a4.9 4.9 0 0 1 8.9 3.7c-1.1 5.4-8.9 10-8.9 10z",
   };
 </script>
@@ -66,7 +72,7 @@
   viewBox="0 0 24 24"
   aria-hidden="true"
   fill={FILL[name] ? "currentColor" : "none"}
-  stroke={FILL[name] ? "none" : "currentColor"}
+  stroke={FILL[name] && name !== "home-fill" ? "none" : "currentColor"}
   stroke-width="1.8"
   stroke-linecap="round"
   stroke-linejoin="round"

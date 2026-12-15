@@ -17,12 +17,12 @@
     if (!m || !el) return;
     // offsetWidth/Height ignore the opening animation's scale.
     const [w, h] = [el.offsetWidth, el.offsetHeight];
-    pos = {
-      x: Math.max(8, Math.min(m.x, window.innerWidth - w - 8)),
-      y: Math.max(8, Math.min(m.up ? m.y - h : m.y, window.innerHeight - h - 8)),
-    };
-    subUp = pos.y + h / 2 > window.innerHeight / 2;
-    subLeft = pos.x + w * 2 > window.innerWidth;
+    // Not read back from `pos`: that would make this effect run itself again.
+    const x = Math.max(8, Math.min(m.x, window.innerWidth - w - 8));
+    const y = Math.max(8, Math.min(m.up ? m.y - h : m.y, window.innerHeight - h - 8));
+    pos = { x, y };
+    subUp = y + h / 2 > window.innerHeight / 2;
+    subLeft = x + w * 2 > window.innerWidth;
     el.querySelector<HTMLButtonElement>("button")?.focus();
   });
 

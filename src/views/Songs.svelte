@@ -2,12 +2,14 @@
   import { store } from "../lib/state.svelte";
   import { addFolder } from "../lib/actions";
   import Collection from "./Collection.svelte";
+  import SendButton from "../components/SendButton.svelte";
   import Icon from "../components/Icon.svelte";
 
   const tracks = $derived([...store.tracks].sort((a, b) => b.addedAt - a.addedAt));
 </script>
 
-<Collection kind="Library" title="All Songs" {tracks} color="#4a5b7a" showAdded>
+<Collection kind="Library" title="All Songs" {tracks} color="#8d3148" showAdded>
+  {#snippet extraActions()}<SendButton />{/snippet}
   {#snippet special()}
     <div class="tile"><Icon name="music" size={72} /></div>
   {/snippet}
@@ -26,6 +28,6 @@
     display: grid;
     place-items: center;
     color: #fff;
-    background: linear-gradient(135deg, #5b6d93, #2b3550);
+    background: linear-gradient(135deg, #ff5266, #5b1f4d);
   }
 </style>

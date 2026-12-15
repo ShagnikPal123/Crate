@@ -1,5 +1,5 @@
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, type Track } from "./api";
+import { api, type Part, type Place, type Track } from "./api";
 import { store, type MenuItem } from "./state.svelte";
 
 export function openMenu(e: MouseEvent, items: MenuItem[]) {
@@ -40,7 +40,7 @@ export function outputPicker(): MenuItem[] {
   ];
 }
 
-export const SPEEDS = [0.5, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
+export const SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 
 /** Playback speeds, with a tick on the current one. */
 export function speedPicker(): MenuItem[] {
@@ -53,6 +53,24 @@ export function speedPicker(): MenuItem[] {
       store.toast(s === 1 ? "Playing at normal speed" : `Playing at ${s}× speed`);
     },
   }));
+}
+
+/** How many more times this song plays. */
+export function repeatPicker(): MenuItem[] {
+  const p = store.player;
+  const pick = (times: number | null, label: string) => ({
+    label,
+    icon: p.repeat === "one" && p.repeatLeft === times ? "check" : undefined,
+    action: () => store.repeat("one", times),
+  });
+  return [
+    { label: "Repeat this song", disabled: true },
+    ...[1, 2, 3, 5, 10].map((n) => pick(n, n === 1 ? "1 more time" : `${n} more times`)),
+    pick(null, "Until I turn it off"),
+    { separator: true },
+    { label: "Repeat the whole list", icon: p.repeat === "all" ? "check" : undefined, action: () => store.repeat("all") },
+    { label: "Don't repeat", icon: p.repeat === "off" ? "check" : undefined, action: () => store.repeat("off") },
+  ];
 }
 
 const BOOSTS = [1, 1.25, 1.5, 2, 2.5, 3];
@@ -77,14 +95,36 @@ export function openMenuAt(el: HTMLElement, items: MenuItem[]) {
   store.menu = { x: r.left, y: up ? r.top - 8 : r.bottom + 4, items, up };
 }
 
+const PLACES: [Place, string, string, string][] = [
+  ["top", "Play next", "top", "Playing next"],
+  ["first", "Add to priority queue", "up", "Added to your priority queue"],
+  ["end", "Add to the end of the queue", "end", "Added to the end of the queue"],
+];
+function queueItems(ids: number[]): MenuItem[] {
+  return PLACES.map(([place, label, icon, done]) => ({ label, icon, action: () => { api.addToQueue(ids, place); store.toast(done); } }));
+}
+
+/** For song `n` in the queue. */
+export function queueMenu(t: Track, n: number, part: Part): MenuItem[] {
+  const last = store.queue.upcoming.filter((u) => u.part !== "again").length - 1;
+  return [
+    { label: "Play now", icon: "play", action: () => api.jumpQueue(n) },
+    { label: "Play next", icon: "top", action: () => api.prioritizeInQueue(n, true) },
+    ...(part === "first" ? [] : [{ label: "Move to priority queue", icon: "up", action: () => api.prioritizeInQueue(n) }]),
+    ...(n >= last ? [] : [{ label: "Move to the end", icon: "end", action: () => api.moveInQueue(n, last) }]),
+    { label: "Remove from queue", icon: "close", action: () => api.removeFromQueue(n) },
+    { separator: true },
+    ...trackMenu([t]).slice(PLACES.length),
+  ];
+}
+
 /** Context menu for one or more selected tracks. */
 export function trackMenu(tracks: Track[], opts: { playlistId?: number; removeIndices?: number[] } = {}): MenuItem[] {
   const ids = tracks.map((t) => t.id);
   const one = tracks.length === 1 ? tracks[0] : null;
   const allLiked = tracks.every((t) => t.liked);
   const items: MenuItem[] = [
-    { label: "Play next", icon: "queue", action: () => { api.addToQueue(ids, true); store.toast(one ? "Playing next" : `${ids.length} songs play next`); } },
-    { label: "Add to queue", icon: "list", action: () => { api.addToQueue(ids, false); store.toast("Added to queue"); } },
+    ...queueItems(ids),
     { label: "Add to playlist", icon: "plus", submenu: playlistSubmenu(ids) },
     { label: allLiked ? "Remove from Liked Songs" : "Save to Liked Songs", icon: allLiked ? "heart-fill" : "heart", action: () => store.setLiked(ids, !allLiked) },
   ];
@@ -112,6 +152,7 @@ export function trackMenu(tracks: Track[], opts: { playlistId?: number; removeIn
       { label: "Show in folder", icon: "reveal", action: () => revealItemInDir(one.path) },
     );
   }
+  items.push({ label: one ? "Delete song…" : `Delete ${ids.length} songs…`, icon: "trash", danger: true, action: () => store.deleteSongs(tracks) });
   return items;
 }
 
@@ -119,8 +160,7 @@ export function collectionMenu(ids: number[], name: string): MenuItem[] {
   return [
     { label: "Play", icon: "play", action: () => store.playIds(ids, 0, name) },
     { label: "Shuffle play", icon: "shuffle", action: async () => { await api.setShuffle(true); await store.playIds(ids, Math.floor(Math.random() * ids.length), name); } },
-    { label: "Play next", icon: "queue", action: () => { api.addToQueue(ids, true); store.toast("Playing next"); } },
-    { label: "Add to queue", icon: "list", action: () => { api.addToQueue(ids, false); store.toast("Added to queue"); } },
+    ...queueItems(ids),
     { label: "Add to playlist", icon: "plus", submenu: playlistSubmenu(ids) },
   ];
 }

@@ -126,6 +126,8 @@ fn fill(shared: &Shared, consumer: &Consumer, st: &mut CallbackState, out: &mut 
     drop(cons);
 
     st.eq.process(out, &shared.eq);
+    // Before the volume, so the visualizer moves the same when the music is turned down.
+    shared.analysis.push(out, channels);
     for f in 0..frames {
         st.gain = if st.gain < target { (st.gain + step).min(1.0) } else { (st.gain - step).max(0.0) };
         st.vol += (want_vol - st.vol) * 0.002;
@@ -134,7 +136,6 @@ fn fill(shared: &Shared, consumer: &Consumer, st: &mut CallbackState, out: &mut 
         frame.iter_mut().for_each(|s| *s *= g);
         st.limit.process(frame);
     }
-    shared.analysis.push(out, channels);
 }
 
 fn build<T>(

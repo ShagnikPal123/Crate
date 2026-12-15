@@ -6,7 +6,6 @@
   import RightPanel from "../components/RightPanel.svelte";
   import Icon from "../components/Icon.svelte";
 
-  let mode = $state<"lyrics" | "bars" | "wave">("lyrics");
   const t = $derived(store.current);
 </script>
 
@@ -24,15 +23,15 @@
     </div>
     <div class="right">
       <div class="seg" role="tablist" aria-label="View">
-        <button role="tab" aria-selected={mode === "lyrics"} class:on={mode === "lyrics"} onclick={() => (mode = "lyrics")}><Icon name="lyrics" size={16} /> Lyrics</button>
-        <button role="tab" aria-selected={mode === "bars"} class:on={mode === "bars"} onclick={() => (mode = "bars")}><Icon name="eq" size={16} /> Spectrum</button>
-        <button role="tab" aria-selected={mode === "wave"} class:on={mode === "wave"} onclick={() => (mode = "wave")}><Icon name="wave" size={16} /> Waveform</button>
+        <button role="tab" aria-selected={store.stage === "lyrics"} class:on={store.stage === "lyrics"} onclick={() => (store.stage = "lyrics")}><Icon name="lyrics" size={16} /> Lyrics</button>
+        <button role="tab" aria-selected={store.stage === "bars"} class:on={store.stage === "bars"} onclick={() => (store.stage = "bars")}><Icon name="eq" size={16} /> Spectrum</button>
+        <button role="tab" aria-selected={store.stage === "wave"} class:on={store.stage === "wave"} onclick={() => (store.stage = "wave")}><Icon name="wave" size={16} /> Waveform</button>
       </div>
       <div class="stage">
-        {#if mode === "lyrics"}
+        {#if store.stage === "lyrics"}
           <RightPanel big />
         {:else}
-          {#key mode}<Visualizer mode={mode} />{/key}
+          {#key store.stage}<Visualizer mode={store.stage} />{/key}
         {/if}
       </div>
     </div>

@@ -164,7 +164,7 @@
 {#if isMini}
   <Mini />
 {:else}
-  <div class="shell" class:with-panel={store.panel} style:--tint={tint ?? "transparent"}>
+  <div class="shell" class:with-panel={store.side} style:--tint={tint ?? "transparent"}>
     <div class="titlebar-area"><Titlebar bind:this={titlebar} /></div>
     <Sidebar />
     <main id="main-scroll" class="main" class:np={r.name === "nowplaying"} aria-live="off">
@@ -185,7 +185,7 @@
       {/if}
       </div>
     </main>
-    {#if store.panel}<RightPanel />{/if}
+    {#if store.side}<RightPanel />{/if}
     <div class="player-area"><PlayerBar /></div>
   </div>
 

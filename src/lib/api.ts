@@ -38,12 +38,18 @@ export interface PlayerState {
   muted: boolean;
   shuffle: boolean;
   repeat: Repeat;
+  /** How many more times this song plays; null means until you turn it off. */
+  repeatLeft: number | null;
   /** 1 is normal. The pitch stays the same. */
   speed: number;
   /** 1 is normal, 3 is 300%. */
   boost: number;
 }
-export interface Upcoming { id: number; fromUser: boolean }
+/** The priority queue, the rest of the list, songs added to keep going, and the list's next time around. */
+export type Part = "first" | "list" | "more" | "again";
+/** Right after this song, at the end of the priority queue, or after the rest of the list. */
+export type Place = "top" | "first" | "end";
+export interface Upcoming { id: number; part: Part }
 export interface QueueView { current: number | null; contextName: string; upcoming: Upcoming[] }
 export interface EqSettings { enabled: boolean; preamp: number; gains: number[] }
 export interface LyricLine { time: number; text: string }
@@ -68,6 +74,8 @@ export interface Outputs {
   /** What is playing right now. */
   active: string | null;
 }
+export interface SiteInfo { url: string; connected: boolean; lastSent: number | null }
+export interface SiteProgress { state: "sending" | "done" | "error"; done: number; total: number; text: string; asked: boolean }
 export interface SystemInfo { ffmpeg: boolean; sampleRate: number; dataDir: string }
 
 export const api = {
@@ -88,10 +96,12 @@ export const api = {
   setVolume: (volume: number) => invoke<void>("set_volume", { volume }),
   setMuted: (muted: boolean) => invoke<void>("set_muted", { muted }),
   setShuffle: (on: boolean) => invoke<void>("set_shuffle", { on }),
-  setRepeat: (mode: Repeat) => invoke<void>("set_repeat", { mode }),
+  setRepeat: (mode: Repeat, times: number | null = null) => invoke<void>("set_repeat", { mode, times }),
   playerState: () => invoke<PlayerState>("get_player_state"),
   queue: () => invoke<QueueView>("get_queue"),
-  addToQueue: (ids: number[], next = false) => invoke<void>("add_to_queue", { ids, next }),
+  addToQueue: (ids: number[], place: Place) => invoke<void>("add_to_queue", { ids, place }),
+  moveInQueue: (from: number, to: number) => invoke<void>("move_in_queue", { from, to }),
+  prioritizeInQueue: (index: number, top = false) => invoke<void>("prioritize_in_queue", { index, top }),
   jumpQueue: (index: number) => invoke<void>("jump_queue", { index }),
   removeFromQueue: (index: number) => invoke<void>("remove_from_queue", { index }),
   eq: () => invoke<EqSettings>("get_eq"),
@@ -111,6 +121,14 @@ export const api = {
   lyrics: (id: number) => invoke<Lyrics>("get_lyrics", { id }),
   home: () => invoke<Section[]>("get_home"),
   radio: (id: number) => invoke<number[]>("get_radio", { id }),
+
+  deleteSongs: (ids: number[]) => invoke<number>("delete_songs", { ids }),
+  site: () => invoke<SiteInfo>("get_site"),
+  setSite: (url: string, key: string) => invoke<void>("set_site", { url, key }),
+  forgetSite: () => invoke<void>("forget_site"),
+  sendToSite: () => invoke<void>("send_to_site"),
+  favorites: () => invoke<[number, number][]>("get_favorites"),
+  forgetHabits: () => invoke<void>("forget_habits"),
 
   settings: () => invoke<Record<string, string>>("get_settings"),
   setSetting: (key: string, value: string) => invoke<void>("set_setting", { key, value }),

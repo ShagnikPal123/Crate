@@ -36,7 +36,7 @@ pub struct ScanProgress {
 
 type DirArt = Mutex<HashMap<PathBuf, Option<(String, String)>>>;
 
-fn file_stamp(path: &Path) -> (i64, i64) {
+pub fn file_stamp(path: &Path) -> (i64, i64) {
     std::fs::metadata(path)
         .map(|m| {
             let mtime = m
