@@ -3,5 +3,6 @@
   "main": "worker.js",
   "compatibility_date": "2026-06-01",
   "assets": { "directory": "./public" },
-  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "crate-music" }]
+  // No id on purpose: the first deploy creates the storage in your own account.
+  "kv_namespaces": [{ "binding": "MUSIC" }]
 }

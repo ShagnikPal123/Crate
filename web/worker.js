@@ -1,4 +1,5 @@
-// Private Crate: one secret key gates one R2 bucket. public/ is served by Cloudflare and holds no data.
+// Private Crate: one secret key gates one KV store. public/ is served by Cloudflare and holds no data.
+const MAX_FILE = 25 * 1024 * 1024; // KV's limit per value
 const COOKIE_DAYS = 90;
 const TYPES = { mp3: "audio/mpeg", m4a: "audio/mp4", aac: "audio/aac", flac: "audio/flac", wav: "audio/wav", ogg: "audio/ogg", opus: "audio/ogg", jpg: "image/jpeg", json: "application/json" };
 const FILE = /^(library\.json|songs\/[a-f0-9]{64}\.(mp3|m4a|aac|flac|wav|ogg|opus)|art\/[a-f0-9]{1,64}(_s)?\.jpg)$/;
@@ -25,29 +26,38 @@ async function hasCookie(request, secret) {
 }
 
 async function serve(request, env, key) {
-  const head = await env.BUCKET.head(key);
-  if (!head) return json({ error: "not found" }, 404);
+  // Songs and art are named by their hash, so they never change. library.json does.
+  const fixed = key !== "library.json";
+  const { value, metadata } = await env.MUSIC.getWithMetadata(key, { type: "stream", cacheTtl: fixed ? 86400 : 30 });
+  if (!value) return json({ error: "not found" }, 404);
+  const size = metadata.size;
   const headers = {
     "Content-Type": TYPES[key.split(".").pop()],
     "Accept-Ranges": "bytes",
-    // Songs and art are named by their hash, so they never change. library.json does.
-    "Cache-Control": key === "library.json" ? "private, no-store" : "private, max-age=31536000, immutable",
+    "Cache-Control": fixed ? "private, max-age=31536000, immutable" : "private, no-store",
     "X-Content-Type-Options": "nosniff",
   };
-  let range, status = 200;
+  let start = 0, end = size - 1, status = 200;
   const m = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get("Range") || "");
   if (m && (m[1] || m[2])) {
-    const start = m[1] ? Number(m[1]) : Math.max(head.size - Number(m[2]), 0);
-    const end = m[1] && m[2] ? Math.min(Number(m[2]), head.size - 1) : head.size - 1;
-    if (start > end || start >= head.size) return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${head.size}` } });
-    range = { offset: start, length: end - start + 1 };
+    start = m[1] ? Number(m[1]) : Math.max(size - Number(m[2]), 0);
+    end = m[1] && m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
+    if (start > end || start >= size) {
+      await value.cancel();
+      return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${size}` } });
+    }
     status = 206;
-    headers["Content-Range"] = `bytes ${start}-${end}/${head.size}`;
+    headers["Content-Range"] = `bytes ${start}-${end}/${size}`;
   }
-  headers["Content-Length"] = String(range ? range.length : head.size);
-  if (request.method === "HEAD") return new Response(null, { status, headers });
-  const object = await env.BUCKET.get(key, range ? { range } : {});
-  return new Response(object.body, { status, headers });
+  const length = end - start + 1;
+  headers["Content-Length"] = String(length);
+  if (request.method === "HEAD") {
+    await value.cancel();
+    return new Response(null, { status, headers });
+  }
+  // KV cannot read part of a value, so a partial request loads the song and returns a slice of it.
+  if (length < size) return new Response(new Uint8Array(await new Response(value).arrayBuffer(), start, length), { status, headers });
+  return new Response(value.pipeThrough(new FixedLengthStream(size)), { status, headers });
 }
 
 export default {
@@ -74,9 +84,9 @@ export default {
       const files = [];
       let cursor;
       do {
-        const page = await env.BUCKET.list({ cursor });
-        files.push(...page.objects.map((o) => ({ key: o.key, size: o.size })));
-        cursor = page.truncated ? page.cursor : undefined;
+        const page = await env.MUSIC.list({ cursor });
+        files.push(...page.keys.map((k) => ({ key: k.name, size: k.metadata.size })));
+        cursor = page.list_complete ? undefined : page.cursor;
       } while (cursor);
       return json(files);
     }
@@ -84,8 +94,16 @@ export default {
     const key = pathname.startsWith("/api/file/") ? pathname.slice("/api/file/".length) : "";
     if (!FILE.test(key)) return json({ error: "not found" }, 404);
     if (method === "GET" || method === "HEAD") return serve(request, env, key);
-    if (owner && method === "PUT") { await env.BUCKET.put(key, request.body); return json({ ok: true }); }
-    if (owner && method === "DELETE") { await env.BUCKET.delete(key); return json({ ok: true }); }
+    if (owner && (method === "PUT" || method === "DELETE")) {
+      const body = method === "PUT" ? await request.arrayBuffer() : null;
+      if (body?.byteLength > MAX_FILE) return json({ error: "over 25 MB" }, 413);
+      // A full store or a used-up daily allowance throws. Pass the reason on to the publish script.
+      try {
+        if (body) await env.MUSIC.put(key, body, { metadata: { size: body.byteLength } });
+        else await env.MUSIC.delete(key);
+      } catch (e) { return json({ error: String(e.message || e) }, 507); }
+      return json({ ok: true });
+    }
     return json({ error: "not allowed" }, 405);
   },
 };
