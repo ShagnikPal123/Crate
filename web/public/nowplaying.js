@@ -1,13 +1,58 @@
 // The bar above the tabs and the full-screen player it opens.
-import { count, drag, h, icon, iconButton, menu, on, setIcon, sheet, time, toast } from "./ui.js";
+import { count, drag, h, icon, iconButton, menu, on, setIcon, sheet, swipeRow, time, toast } from "./ui.js";
 import { lyrics, store, tint } from "./library.js";
 import {
-  audio, canPickOutput, cycleRepeat, jumpQueued, jumpTo, length, next, onWireless, P, pickOutput, previous, seek, setSpeed, toggle, toggleShuffle, unqueue,
+  audio, canPickOutput, cycleRepeat, jumpQueued, jumpTo, length, next, onWireless, P, peek, pickOutput, previous, seek, setSpeed, step, toggle, toggleShuffle, unqueue,
 } from "./player.js";
 import { cover, heart, songMenu } from "./app.js";
 import { visualize } from "./visualizer.js";
 
-let openPlayer;
+let openPlayer, pullUp;
+
+// ---------- swiping between songs ----------
+
+/** Far or fast enough to count, and in the direction it started. */
+const enough = (d, v, width) => Math.abs(d) > width * 0.3 || (Math.abs(v) > 0.35 && v * d > 0);
+
+/** Holds one song and slides to the one before or after it, under the finger or by itself. */
+function pager(el, pane) {
+  const track = h("div.track");
+  el.append(track);
+  let x = 0, sides = [], timer, current;
+  const place = (to, smooth) => {
+    track.style.transition = smooth ? "transform 300ms var(--ease)" : "none";
+    track.style.transform = to ? `translateX(${to}px)` : "";
+  };
+  const tidy = () => { clearTimeout(timer); sides.forEach((s) => s.remove()); sides = []; };
+  const beside = (p, way) => { p.style.left = `${way * 100}%`; track.append(p); sides.push(p); };
+  const rest = () => { x = 0; place(0, true); timer = setTimeout(tidy, 310); };
+  drag(el, { axis: "x", begin() {
+    tidy();
+    const shown = {};
+    return {
+      move(d) {
+        const way = d < 0 ? 1 : -1, t = peek(way);
+        if (t && !shown[way]) { shown[way] = true; beside(pane(t), way); }
+        // With nothing there, it pulls back like a rubber band.
+        place((x = t ? d : d * 0.22), false);
+      },
+      end(d, v) {
+        const way = d < 0 ? 1 : -1;
+        d && peek(way) && enough(d, v, el.clientWidth) ? step(way) : rest();
+      },
+    };
+  } });
+  return (t, way) => {
+    const old = current, width = el.clientWidth;
+    tidy();
+    track.replaceChildren((current = pane(t)));
+    if (!way || !old || !width) { x = 0; return place(0, false); }
+    beside(old, -way);
+    place(x + way * width, false);
+    void track.offsetWidth; // starts the slide from here
+    rest();
+  };
+}
 
 // ---------- shared controls ----------
 
@@ -84,18 +129,14 @@ export function setupBar(bar) {
       iconButton("queue", "Queue", showQueue, 20, ".wide"), speedButton(20, ".wide"), outputButton(22), h("span.bar-volume", {}, icon("vol2", 20), volume), play),
     h("div.bar-line", { "aria-hidden": "true" }, line));
 
-  drag(song, { axis: "x", move: (d) => (song.style.transform = `translateX(${d * 0.6}px)`), end: (d, v) => {
-    song.style.transform = "";
-    if (d < -60 || v < -0.5) next();
-    else if (d > 60 || v > 0.5) previous();
-  } });
-  drag(bar, { axis: "y", end: (d, v) => { if (d < -30 || v < -0.4) openPlayer("art"); } });
+  const showSong = pager(song, (t) => h("span.pane", {}, cover([t]), h("span.text", {}, h("b", {}, t.title), h("small", {}, t.artist))));
+  drag(bar, { axis: "y", begin: (d) => d < 0 && pullUp() });
 
   on("track", async () => {
     const t = P.current;
     bar.hidden = false;
     document.body.classList.add("has-bar");
-    song.replaceChildren(cover([t]), h("span.text", {}, h("b", {}, t.title), h("small", {}, t.artist)));
+    showSong(t, P.moved);
     song.setAttribute("aria-label", `Open player: ${t.title} by ${t.artist}`);
     like.replaceChildren(heart(t, 22));
     const color = await tint(t);
@@ -120,13 +161,29 @@ export function setupNowPlaying(np) {
   openPlayer = (want) => {
     if (!P.current) return;
     mode = want;
-    if (!isOpen()) {
+    if (np.inert) {
       before = document.activeElement;
-      np.classList.add("open");
       np.inert = false;
       app.inert = true;
     }
+    np.classList.add("open");
     fill();
+  };
+  // Pulling the bar up brings the player along with the finger.
+  pullUp = () => {
+    if (!P.current) return;
+    const height = window.innerHeight;
+    mode = "art";
+    np.classList.add("held", "open");
+    fill();
+    return {
+      move: (d) => (np.style.transform = `translateY(${Math.max(0, height + d)}px)`),
+      end: (d, v) => {
+        np.classList.remove("held");
+        np.style.transform = "";
+        d < -height * 0.25 || v < -0.35 ? openPlayer("art") : np.classList.remove("open");
+      },
+    };
   };
   function close() {
     if (!isOpen()) return;
@@ -141,28 +198,45 @@ export function setupNowPlaying(np) {
   on("close", close);
   np.addEventListener("keydown", (e) => e.key === "Escape" && close());
 
-  for (const part of [top, art]) {
-    drag(part, { axis: "y", move: (d) => { np.classList.add("held"); np.style.transform = `translateY(${Math.max(0, d)}px)`; }, end: (d, v) => {
+  const pullDown = {
+    move: (d) => { np.classList.add("held"); np.style.transform = `translateY(${Math.max(0, d)}px)`; },
+    end: (d, v) => {
       np.classList.remove("held");
       np.style.transform = "";
-      if (d > 120 || v > 0.6) close();
-    } });
-  }
-  drag(art, { axis: "x", move: (d) => (art.style.transform = `translateX(${d}px)`), end: (d, v) => {
-    art.style.transform = "";
-    if (d < -70 || v < -0.5) next();
-    else if (d > 70 || v > 0.5) previous();
+      if (d > 120 || v > 0.5) close();
+    },
+  };
+  for (const part of [top, art]) drag(part, { axis: "y", ...pullDown });
+  // Lyrics scroll up and down, so there only the top pulls the player away.
+  drag(stage, { axis: "y", touch: true, begin: () => mode === "visualizer" && pullDown });
+
+  const showArt = pager(art, (t) => h("div.pane", {}, cover([t], { big: true })));
+  const slide = (to, ms) => {
+    stage.style.transition = ms ? `transform ${ms}ms var(--ease), opacity ${ms}ms` : "none";
+    stage.style.transform = to ? `translateX(${to}px)` : "";
+    stage.style.opacity = to ? 1 - Math.min(0.85, Math.abs(to) / stage.clientWidth) : "";
+  };
+  drag(stage, { axis: "x", touch: true, move: (d) => slide(peek(d < 0 ? 1 : -1) ? d : d * 0.22, 0), end: (d, v) => {
+    const way = d < 0 ? 1 : -1, width = stage.clientWidth;
+    if (!d || !peek(way) || !enough(d, v, width)) return slide(0, 220);
+    slide(-way * width, 150);
+    setTimeout(() => {
+      step(way);
+      slide(way * width, 0);
+      void stage.offsetWidth;
+      slide(0, 280);
+    }, 150);
   } });
 
   function show(want) { mode = mode === want ? "art" : want; fill(); }
 
-  function fill() {
+  function fill(way = 0) {
     const t = P.current;
     if (!t || !isOpen()) return;
     np.dataset.mode = mode;
     from.replaceChildren(h("small", {}, "Playing from"), h("b", {}, P.from.name || "Your library"));
     title.replaceChildren(h("div.text", {}, h("h2", {}, t.title), h("p", {}, t.artist)), heart(t, 27));
-    if (art.dataset.song !== t.file) { art.dataset.song = t.file; art.replaceChildren(cover([t], { big: true })); }
+    if (art.dataset.song !== t.file) { art.dataset.song = t.file; showArt(t, way); }
     for (const [name, b] of Object.entries(tabs)) b.setAttribute("aria-pressed", mode === name);
     halt();
     if (mode === "lyrics") showLyrics(t);
@@ -206,8 +280,8 @@ export function setupNowPlaying(np) {
     box.scrollTo({ top: el.offsetTop - box.clientHeight * 0.36, behavior: "smooth" });
   }
   on("time", follow);
-  on("track", fill);
-  on("translation", fill);
+  on("track", () => fill(P.moved));
+  on("translation", () => fill());
   // Nothing is drawn while the phone is locked or Crate is in the background. The music plays on.
   document.addEventListener("visibilitychange", () => {
     if (mode !== "visualizer" || !isOpen()) return;
@@ -228,9 +302,13 @@ function withMeaning(text, meaning) {
 
 function showQueue() {
   const list = h("div.queue");
-  const line = (t, act, remove) => h("div.song", {},
-    h("button.hit", { onclick: act, "aria-label": `Play ${t.title}` }, cover([t]), h("span.text", {}, h("b", {}, t.title), h("small", {}, t.artist))),
-    remove && iconButton("close", `Remove ${t.title} from the queue`, remove, 18));
+  const line = (t, act, remove) => {
+    const row = h("div.song", {},
+      h("button.hit", { onclick: act, "aria-label": `Play ${t.title}` }, cover([t]), h("span.text", {}, h("b", {}, t.title), h("small", {}, t.artist))),
+      remove && iconButton("close", `Remove ${t.title} from the queue`, remove, 18));
+    if (remove) drag(row, { axis: "x", touch: true, begin: (d) => d < 0 && swipeRow(row, -1, "trash", remove) });
+    return row;
+  };
   const then = (act) => () => { act(); fill(); };
   function fill() {
     const rest = P.order.slice(P.at + 1, P.at + 51), left = P.order.length - P.at - 1;

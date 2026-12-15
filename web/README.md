@@ -48,6 +48,7 @@ Open your site address and paste your key once on each device. It stays unlocked
 
 - Music keeps playing when you lock the phone or switch apps. Play, pause, next and previous work from the lock screen, Control Center, AirPods and other headsets.
 - Sound goes wherever your phone is playing: AirPods, Bluetooth, a speaker or the phone itself. The output button opens Apple's own list.
+- **Gestures:** swipe between Home, Search and Library, and swipe right on an album or playlist to go back. Swipe the player, its bar, the lyrics or the visualizer to change songs. Swipe a song right to queue it, or hold it for its menu. Pull the bar up to open the player and pull down to close it. In the queue, swipe left to remove a song. Pull a page down to check for new songs.
 - Likes and playlists you make on the phone are saved to your site and show up on your other devices there. They do not change the desktop app.
 - Choose where translations go, or turn them off, in Settings.
 

@@ -1,5 +1,5 @@
 // Screens. Data is in library.js, playback in player.js, the full-screen player in nowplaying.js.
-import { ask, confirm, count, emit, h, icon, iconButton, menu, on, setIcon, sheet, time, toast } from "./ui.js";
+import { ask, confirm, count, drag, emit, h, hold, icon, iconButton, menu, on, setIcon, sheet, swipeRow, time, toast } from "./ui.js";
 import {
   addToPlaylist, albumKey, albums, artists, createPlaylist, deletePlaylist, genres, isLiked, lib, load, mixes, newest, played,
   playlists, radio, removeFromPlaylist, renamePlaylist, setLiked, src, store, tint,
@@ -297,15 +297,30 @@ const SCREENS = { "": home, search, library, liked, songs: allSongs, album, arti
 const main = $("main");
 const scrolls = new Map();
 let shown = null;
+/** The pages you came through, so a swipe back can show the one before. */
+const trail = [];
+const here = () => location.hash || "#/";
+const parts = (hash) => hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
+
+function build(hash) {
+  const [name, ...rest] = parts(hash);
+  return (Object.hasOwn(SCREENS, name) ? SCREENS[name] : home)(...(rest.length ? [rest.join("/")] : []));
+}
 
 function render() {
-  const hash = location.hash || "#/";
-  const [name, ...rest] = hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
+  const hash = here(), [name] = parts(hash);
   if (shown !== null) scrolls.set(shown, main.scrollTop);
-  const view = (Object.hasOwn(SCREENS, name) ? SCREENS[name] : home)(...(rest.length ? [rest.join("/")] : []));
-  if (shown !== hash) view.classList.add("enter");
+  // A swipe has already built the page and slid it in.
+  const swiped = peeked?.hash === hash ? peeked.box.firstElementChild : null;
+  const view = swiped ?? build(hash);
+  if (shown !== hash) {
+    if (!swiped) view.classList.add("enter");
+    trail.at(-2) === hash ? trail.pop() : trail.push(hash);
+  }
   main.replaceChildren(view);
   main.scrollTop = scrolls.get(hash) ?? 0;
+  for (const row of main.querySelectorAll(".shelf-row")) row.classList.toggle("fits", row.scrollWidth <= row.clientWidth + 1);
+  if (shown !== hash) endSwipe();
   shown = hash;
   const tab = name === "search" || name === "" ? name : "library";
   for (const a of $("nav").querySelectorAll(".tab")) a.dataset.tab === tab ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
@@ -327,6 +342,86 @@ function stickTop() {
   main.querySelector(".top")?.classList.toggle("solid", main.scrollTop > main.querySelector(".hero").offsetHeight - 120);
 }
 main.addEventListener("scroll", stickTop, { passive: true });
+
+// ---------- swiping ----------
+
+const TABS = ["", "search", "library"];
+let peeked = null; // { hash, box }: the page being swiped in
+
+function endSwipe() {
+  clearTimeout(peeked?.timer);
+  peeked?.box?.remove();
+  peeked = null;
+  main.style.transition = main.style.transform = "";
+}
+/** The tab beside this one or, on an album or playlist, the page you came from. */
+function beside(way) {
+  const tab = TABS.indexOf(parts(here())[0]);
+  if (tab >= 0) return TABS[tab + way] === undefined ? null : `#/${TABS[tab + way]}`;
+  return way < 0 ? trail.at(-2) ?? "#/" : null;
+}
+function swipePage(d) {
+  const way = d < 0 ? 1 : -1, hash = beside(way), width = main.clientWidth;
+  const box = hash && h("div.main.peek", { inert: true }, build(hash));
+  if (box) {
+    main.after(box);
+    box.scrollTop = scrolls.get(hash) ?? 0;
+    paint();
+  }
+  peeked = { hash: null, box };
+  const place = (x, ms) => {
+    for (const [el, base] of [[main, 0], [box, way * width]]) {
+      if (!el) continue;
+      el.style.transition = ms ? `transform ${ms}ms var(--ease)` : "none";
+      el.style.transform = `translateX(${base + x}px)`;
+    }
+  };
+  const along = (x) => (hash && x * way < 0 ? x : x * 0.18);
+  place(along(d));
+  return {
+    move: (x) => place(along(x)),
+    end(x, v) {
+      const far = hash && (-way * x > width * 0.32 || (-way * x > 20 && -way * v > 0.35));
+      place(far ? -way * width : 0, 280);
+      peeked.timer = setTimeout(() => {
+        if (!far) return endSwipe();
+        peeked.hash = hash;
+        // If the browser had nowhere to go back to, this still ends the swipe.
+        peeked.timer = setTimeout(endSwipe, 700);
+        !TABS.includes(parts(here())[0]) && trail.length > 1 ? history.back() : go(hash);
+      }, 270);
+    },
+  };
+}
+const phone = matchMedia("(max-width: 899px), (max-height: 520px)");
+drag(main, {
+  axis: "x", touch: true,
+  skip: (el) => { const row = el.closest(".shelf-row"); return row && !row.classList.contains("fits"); },
+  begin(d, start) {
+    // The very edge belongs to the iPhone's own back swipe.
+    if (peeked || start.x < 22) return null;
+    const row = d > 0 && start.target.closest(".song");
+    if (row) return swipeRow(row, 1, "queue", () => queue([lib.byFile.get(row.dataset.file)], false));
+    return phone.matches ? swipePage(d) : null;
+  },
+});
+hold(main, (el) => {
+  const row = el.closest(".song"), list = parts(here());
+  if (!row) return false;
+  songMenu(lib.byFile.get(row.dataset.file), list[0] === "playlist" ? list.slice(1).join("/") : undefined);
+  return true;
+});
+// Pulling a page down past its top checks for new songs, as there is no reload button on the Home Screen version.
+main.addEventListener("touchend", async () => {
+  if (main.scrollTop > -70) return;
+  const before = lib.tracks.length;
+  const status = await load().catch(() => 0);
+  if (status === 401) return unlockScreen();
+  if (status !== 200) return toast("No connection");
+  emit("library");
+  const more = lib.tracks.length - before;
+  toast(more > 0 ? `${count(more, "new song")}` : "Your library is up to date");
+}, { passive: true });
 
 /** Marks the song and the list that are playing. */
 function paint() {

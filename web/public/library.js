@@ -13,6 +13,7 @@ const store = {
 export { store };
 
 /** Loads everything. Returns the HTTP status: 401 means locked. */
+let lyricsFile = null;
 export async function load() {
   const res = await fetch(src("library.json"));
   if (!res.ok && res.status !== 404) return res.status;
@@ -23,6 +24,7 @@ export async function load() {
   lib.pcPlaylists = data.playlists;
   lib.byId = new Map(lib.tracks.map((t) => [t.id, t]));
   lib.byFile = new Map(lib.tracks.map((t) => [t.file, t]));
+  lyricsFile = null;
   lib.mine = clean(store.get("mine", null));
   await syncMine();
   return 200;
@@ -179,7 +181,6 @@ export function mixes() {
 
 // ---------- lyrics ----------
 
-let lyricsFile;
 export async function lyrics(t) {
   lyricsFile ??= fetch(src("lyrics.json")).then((r) => (r.ok ? r.json() : null)).catch(() => null);
   const all = await lyricsFile;

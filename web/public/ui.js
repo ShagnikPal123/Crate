@@ -109,44 +109,96 @@ export function toast(text) {
   toastTimer = setTimeout(() => el.classList.remove("show"), 2400);
 }
 
+/** The finger was swiping or holding, so the click that follows is not a tap. */
+function swallowClick() {
+  const stop = (c) => { c.stopPropagation(); c.preventDefault(); };
+  const done = () => setTimeout(() => window.removeEventListener("click", stop, true), 60);
+  window.addEventListener("click", stop, true);
+  return done;
+}
+
 /**
- * Follows a finger or mouse along one axis. Taps still reach buttons, because nothing is
- * captured until the pointer has moved a little. end(distance, speed in px per ms)
+ * Follows a finger along one axis. move(distance) and end(distance, speed) can be given directly, or
+ * begin(distance, start) can pick them once the direction is known. begin returning nothing ignores the swipe.
+ * touch: fingers only. skip(element): leaves swipes that start there alone.
  */
-export function drag(el, { axis, move, end }) {
-  let start = null, active = false;
+export function drag(el, { axis, touch, skip, begin, move, end }) {
+  let start = null, act = null, last = null;
   const at = (e) => (axis === "x" ? e.clientX : e.clientY);
   const off = (e) => (axis === "x" ? e.clientY : e.clientX);
   el.addEventListener("pointerdown", (e) => {
-    if (e.button || e.target.closest("input")) return;
-    start = { a: at(e), b: off(e), t: e.timeStamp };
-    active = false;
+    if (!e.isPrimary) return;
+    start = act = null;
+    if (e.button || (touch && e.pointerType !== "touch") || e.target.closest("input") || skip?.(e.target)) return;
+    start = { a: at(e), b: off(e), x: e.clientX, target: e.target };
+    last = { a: start.a, t: e.timeStamp, v: 0 };
   });
   el.addEventListener("pointermove", (e) => {
-    if (!start) return;
-    const d = at(e) - start.a;
-    if (!active) {
-      if (Math.abs(off(e) - start.b) > 10 && Math.abs(off(e) - start.b) > Math.abs(d)) return void (start = null);
-      if (Math.abs(d) < 8) return;
-      active = true;
+    if (!start || !e.isPrimary) return;
+    const d = at(e) - start.a, side = Math.abs(off(e) - start.b);
+    if (!act) {
+      if (side > 10 && side >= Math.abs(d)) return void (start = null);
+      if (Math.abs(d) < 10 || Math.abs(d) <= side) return;
+      act = begin ? begin(d, start) : { move, end };
+      if (!act) return void (start = null);
       el.setPointerCapture(e.pointerId);
     }
-    move?.(d);
+    // Speed over the last moments, so a slow drag that ends in a flick counts as a flick.
+    const dt = e.timeStamp - last.t;
+    if (dt > 0) last = { a: at(e), t: e.timeStamp, v: last.v * 0.4 + ((at(e) - last.a) / dt) * 0.6 };
+    act.move?.(d);
   });
   const done = (e) => {
-    if (start && active) {
-      const d = at(e) - start.a;
-      end(e.type === "pointercancel" ? 0 : d, e.type === "pointercancel" ? 0 : d / Math.max(1, e.timeStamp - start.t));
-      // The finger was dragging, so the click that follows is not a tap.
-      const stop = (c) => { c.stopPropagation(); c.preventDefault(); };
-      el.addEventListener("click", stop, { capture: true, once: true });
-      setTimeout(() => el.removeEventListener("click", stop, { capture: true }), 50);
+    if (!e.isPrimary) return;
+    if (start && act) {
+      const gone = e.type === "pointercancel";
+      swallowClick()();
+      act.end(gone ? 0 : at(e) - start.a, gone || e.timeStamp - last.t > 90 ? 0 : last.v);
     }
-    start = null;
-    active = false;
+    start = act = null;
   };
   el.addEventListener("pointerup", done);
   el.addEventListener("pointercancel", done);
+}
+
+/** Calls run(element) after a finger rests on something. iPhones have no right click, so this opens menus. */
+export function hold(el, run) {
+  let timer, from;
+  el.addEventListener("pointerdown", (e) => {
+    clearTimeout(timer);
+    if (e.pointerType !== "touch" || !e.isPrimary) return;
+    from = [e.clientX, e.clientY];
+    timer = setTimeout(() => {
+      if (!run(e.target)) return;
+      const done = swallowClick();
+      window.addEventListener("pointerup", done, { once: true });
+      window.addEventListener("pointercancel", done, { once: true });
+    }, 450);
+  });
+  el.addEventListener("pointermove", (e) => { if (from && Math.hypot(e.clientX - from[0], e.clientY - from[1]) > 8) clearTimeout(timer); });
+  for (const type of ["pointerup", "pointercancel"]) el.addEventListener(type, () => clearTimeout(timer));
+}
+
+/** Slides a song row aside to show what letting go will do. way: 1 to the right, -1 to the left. */
+export function swipeRow(row, way, name, run) {
+  const tag = h("span.swipe-tag", { "aria-hidden": "true" }, icon(name, 22));
+  row.append(tag);
+  row.classList.remove("settle");
+  row.classList.add(way > 0 ? "swipe-right" : "swipe-left");
+  const set = (x) => row.style.setProperty("--x", `${way * x}px`);
+  return {
+    move(d) {
+      const x = Math.max(0, d * way);
+      set(x < 90 ? x : 90 + (x - 90) * 0.25);
+      tag.classList.toggle("armed", x > 64);
+    },
+    end(d, v) {
+      row.classList.add("settle");
+      set(0);
+      setTimeout(() => { tag.remove(); row.classList.remove("settle", "swipe-right", "swipe-left"); }, 240);
+      if (d * way > 64 || (d * way > 24 && v * way > 0.5)) run();
+    },
+  };
 }
 
 /** A panel that slides up from the bottom. Returns a function that closes it. */
@@ -174,13 +226,16 @@ export function sheet(label, ...content) {
       (e.shiftKey ? stops.at(-1) : stops[0])?.focus();
     }
   }
-  drag(grip, {
+  // Short panels can be pulled down from anywhere. Long ones scroll, so those go by their top.
+  drag(panel, {
     axis: "y",
-    move: (d) => (panel.style.transform = `translateY(${Math.max(0, d)}px)`),
-    end: (d, v) => (d > 90 || v > 0.5 ? close() : (panel.style.transform = "")),
+    skip: (el) => !panel.classList.contains("fits") && !el.closest(".grip, .sheet-title, .sheet-head"),
+    move: (d) => { panel.style.transition = "none"; panel.style.transform = `translateY(${d > 0 ? d : d * 0.08}px)`; },
+    end: (d, v) => { panel.style.transition = ""; d > 90 || v > 0.5 ? close() : (panel.style.transform = ""); },
   });
   document.addEventListener("keydown", key, true);
   document.body.append(back);
+  panel.classList.toggle("fits", body.scrollHeight <= body.clientHeight + 1);
   panel.focus({ preventScroll: true });
   return close;
 }

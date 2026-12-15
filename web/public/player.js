@@ -11,8 +11,8 @@ audio.setAttribute("x-webkit-airplay", "allow");
 // Plays as music: not muted by the ring switch, and other apps' audio makes way.
 try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch { /* older Safari */ }
 
-/** base: the list as shown. order: the same list as played. next: songs you queued by hand. past: what you heard, newest last. */
-export const P = { current: null, base: [], order: [], at: -1, next: [], past: [], shuffle: false, repeat: "off", from: { name: "", hash: "" } };
+/** base: the list as shown. order: the same list as played. moved: which way the last change went, for animations. next: songs you queued by hand. past: what you heard, newest last. */
+export const P = { current: null, base: [], order: [], at: -1, next: [], past: [], moved: 0, shuffle: false, repeat: "off", from: { name: "", hash: "" } };
 
 let failures = 0, noted = null, startAt = 0;
 
@@ -24,8 +24,12 @@ function start(t, play = true, from = 0, remember = true) {
   if (play) audio.play().catch(() => {});
   describe(t);
   emit("track");
+  P.moved = 0;
   save();
 }
+/** What a swipe would bring in. */
+export const peek = (way) => (way > 0 ? P.next[0] ?? P.order[P.at + 1] ?? P.order[0] : P.past.at(-1)) ?? null;
+export const step = (way) => (way > 0 ? next() : previous(true));
 
 export function playList(tracks, index, from) {
   if (!tracks.length) return;
@@ -48,18 +52,21 @@ export function toggle() {
 /** ended: the song finished by itself, so repeat applies. */
 export function next(ended = false) {
   if (!P.current) return;
-  if (ended && P.repeat === "one") { audio.currentTime = 0; return void audio.play().catch(() => {}); }
+  P.moved = 1;
+  if (ended && P.repeat === "one") { P.moved = 0; audio.currentTime = 0; return void audio.play().catch(() => {}); }
   if (P.next.length) return start(P.next.shift());
   if (P.at + 1 < P.order.length) return start(P.order[++P.at]);
   P.at = 0;
   start(P.order[0], !ended || P.repeat === "all");
 }
-export function previous() {
+/** always: goes back even when the song is past its first seconds, as a swipe does. */
+export function previous(always = false) {
   if (!P.current) return;
-  if (audio.currentTime > 3) return seek(0);
+  if (!always && audio.currentTime > 3) return seek(0);
   // The song you heard last, also when shuffled. Next then brings you back to this one.
   const last = P.past.pop();
   if (!last) return seek(0);
+  P.moved = -1;
   if (P.current === P.order[P.at] && last === P.order[P.at - 1]) P.at--;
   else P.next.unshift(P.current);
   start(last, true, 0, false);
