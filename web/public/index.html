@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#0b0b0d">
+<title>Crate</title>
+<style>
+  :root { color-scheme: dark; font-family: system-ui, sans-serif; }
+  body { margin: 0; background: #0b0b0d; color: #f2f2f4; padding-bottom: 190px; }
+  header { position: sticky; top: 0; background: #0b0b0d; padding: 12px; display: flex; gap: 8px; flex-wrap: wrap; }
+  input, select, button { font: inherit; font-size: 16px; color: inherit; background: #1b1b20; border: 1px solid #3a3a42; border-radius: 8px; padding: 10px; }
+  button { cursor: pointer; }
+  [aria-pressed="true"] { background: #f2f2f4; color: #0b0b0d; }
+  #search { flex: 1; min-width: 160px; }
+  ul { list-style: none; margin: 0; padding: 0 12px; }
+  li button { width: 100%; display: flex; gap: 10px; align-items: center; text-align: left; background: none; border: 0; border-left: 4px solid transparent; border-radius: 0; padding: 8px; }
+  li button[aria-current="true"] { border-left-color: #fff; background: #1b1b20; font-weight: 700; }
+  li img, #now img { width: 44px; height: 44px; border-radius: 6px; background: #26262c; flex: none; object-fit: cover; }
+  small { display: block; color: #b0b0b8; font-weight: 400; }
+  footer { position: fixed; bottom: 0; left: 0; right: 0; background: #141418; border-top: 1px solid #3a3a42; padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); }
+  #now { display: flex; gap: 10px; align-items: center; margin-bottom: 8px; min-height: 44px; }
+  .controls { display: flex; gap: 8px; margin-bottom: 8px; }
+  .controls button { flex: 1; }
+  audio { width: 100%; }
+  form { max-width: 320px; margin: 20vh auto; padding: 16px; display: grid; gap: 10px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<form id="login" hidden>
+  <h1>Crate</h1>
+  <label for="key">Your key</label>
+  <input id="key" type="password" autocomplete="current-password" required>
+  <button>Unlock</button>
+  <p id="error" role="alert"></p>
+</form>
+<main id="app" hidden>
+  <header>
+    <input id="search" type="search" placeholder="Search songs, artists, albums" aria-label="Search">
+    <select id="view" aria-label="Show"></select>
+    <button id="logout">Lock</button>
+  </header>
+  <p id="count" style="padding:0 16px"></p>
+  <ul id="list"></ul>
+  <footer>
+    <div id="now"><img id="cover" alt="" hidden><div><span id="title">Nothing playing</span><small id="artist" role="status"></small></div></div>
+    <div class="controls">
+      <button id="prev">Previous</button>
+      <button id="next">Next</button>
+      <button id="shuffle" aria-pressed="false">Shuffle</button>
+    </div>
+    <audio id="audio" controls preload="metadata"></audio>
+  </footer>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const src = (name) => `/api/file/${name}`;
+const audio = $("audio");
+let library = { tracks: [], playlists: [] }, shown = [], queue = [], current = null, failures = 0;
+
+async function unlock(key) {
+  const res = await fetch("/api/login", { method: "POST", body: JSON.stringify({ key }) });
+  if (!res.ok) $("error").textContent = res.status === 401 ? "Wrong key." : (await res.json()).error;
+  return res.ok;
+}
+
+async function load() {
+  const res = await fetch(src("library.json"));
+  $("login").hidden = res.status !== 401 && res.status !== 503;
+  $("app").hidden = !$("login").hidden;
+  if (res.status === 503) $("error").textContent = (await res.json()).error;
+  if (!res.ok && res.status !== 404) return;
+  if (res.ok) library = await res.json();
+  $("view").replaceChildren(new Option("All songs", ""), new Option("Liked", "liked"),
+    ...library.playlists.map((p, i) => new Option(p.name, String(i))));
+  render();
+}
+
+// Metadata comes from files, so it only ever goes in through textContent.
+function render() {
+  const view = $("view").value, q = $("search").value.toLowerCase();
+  const byId = new Map(library.tracks.map((t) => [t.id, t]));
+  const base = view === "" ? library.tracks
+    : view === "liked" ? library.tracks.filter((t) => t.liked)
+    : library.playlists[view].trackIds.map((id) => byId.get(id)).filter(Boolean);
+  shown = base.filter((t) => `${t.title} ${t.artist} ${t.album}`.toLowerCase().includes(q));
+  $("count").textContent = library.tracks.length ? `${shown.length} songs` : "No songs yet. Run publish.mjs on your computer.";
+  $("list").replaceChildren(...shown.map((t) => {
+    const li = document.createElement("li"), b = document.createElement("button"), img = document.createElement("img");
+    const text = document.createElement("span"), sub = document.createElement("small");
+    img.alt = ""; img.loading = "lazy";
+    if (t.art) img.src = src(t.art);
+    text.textContent = t.title;
+    sub.textContent = `${t.artist} · ${t.album}`;
+    text.append(sub);
+    b.append(img, text);
+    b.setAttribute("aria-current", String(t.id === current?.id));
+    b.dataset.id = t.id;
+    b.onclick = () => { queue = [...shown]; play(t); };
+    li.append(b);
+    return li;
+  }));
+}
+
+function play(t) {
+  current = t;
+  audio.src = src(t.file);
+  audio.play().catch(() => {});
+  $("title").textContent = t.title;
+  $("artist").textContent = t.artist;
+  $("cover").hidden = !t.art;
+  if (t.art) $("cover").src = src(t.art);
+  for (const b of $("list").querySelectorAll("button")) b.setAttribute("aria-current", String(Number(b.dataset.id) === t.id));
+  if ("mediaSession" in navigator) {
+    navigator.mediaSession.metadata = new MediaMetadata({ title: t.title, artist: t.artist, album: t.album, artwork: t.art ? [{ src: src(t.art) }] : [] });
+  }
+}
+
+function step(dir) {
+  if (!queue.length) { queue = [...shown]; }
+  if (!queue.length) return;
+  const at = queue.findIndex((t) => t.id === current?.id);
+  let i = (at + dir + queue.length) % queue.length;
+  if ($("shuffle").getAttribute("aria-pressed") === "true" && queue.length > 1) {
+    do { i = Math.floor(Math.random() * queue.length); } while (i === at);
+  }
+  play(queue[i]);
+}
+
+$("next").onclick = () => step(1);
+$("prev").onclick = () => step(-1);
+$("shuffle").onclick = (e) => e.target.setAttribute("aria-pressed", String(e.target.getAttribute("aria-pressed") !== "true"));
+audio.onended = () => step(1);
+audio.onplaying = () => { failures = 0; };
+audio.onerror = () => {
+  $("artist").textContent = "This browser could not play that file.";
+  if (++failures < 3) step(1);
+};
+if ("mediaSession" in navigator) {
+  navigator.mediaSession.setActionHandler("nexttrack", () => step(1));
+  navigator.mediaSession.setActionHandler("previoustrack", () => step(-1));
+}
+$("search").oninput = render;
+$("view").onchange = render;
+$("logout").onclick = async () => { await fetch("/api/logout", { method: "POST" }); location.reload(); };
+$("login").onsubmit = async (e) => { e.preventDefault(); if (await unlock($("key").value)) { $("key").value = ""; load(); } };
+
+(async () => {
+  // A link like /#key=... unlocks once. The part after # is never sent to the server, and we erase it.
+  const key = new URLSearchParams(location.hash.slice(1)).get("key");
+  if (key) { history.replaceState(null, "", location.pathname); await unlock(key); }
+  load();
+})();
+</script>
+</body>
+</html>

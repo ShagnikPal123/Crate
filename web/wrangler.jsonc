@@ -1,0 +1,7 @@
+{
+  "name": "crate-web",
+  "main": "worker.js",
+  "compatibility_date": "2026-06-01",
+  "assets": { "directory": "./public" },
+  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "crate-music" }]
+}
