@@ -23,6 +23,8 @@ pub struct PlayerState {
     pub muted: bool,
     pub shuffle: bool,
     pub repeat: Repeat,
+    pub speed: f64,
+    pub boost: f32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -48,6 +50,7 @@ pub struct Player {
     pub media: Mutex<Option<Sender<MediaMsg>>>,
     finished: AtomicBool,
     duration: Mutex<f64>,
+    speed: Mutex<f64>,
 }
 
 impl Player {
@@ -72,6 +75,7 @@ impl Player {
             media: Mutex::new(None),
             finished: AtomicBool::new(false),
             duration: Mutex::new(0.0),
+            speed: Mutex::new(1.0),
         });
         let weak = Arc::downgrade(&p);
         std::thread::Builder::new()
@@ -222,7 +226,23 @@ impl Player {
             muted: self.engine.shared.muted.load(Ordering::Relaxed),
             shuffle: q.shuffle,
             repeat: q.repeat,
+            speed: *self.speed.lock(),
+            boost: self.engine.boost(),
         }
+    }
+
+    pub fn set_boost(&self, boost: f32) {
+        self.engine.set_boost(boost);
+        self.lib.db.set_setting("boost", &self.engine.boost().to_string());
+        self.emit_state();
+    }
+
+    pub fn set_speed(&self, speed: f64) {
+        let speed = if speed.is_finite() { speed.clamp(0.5, 2.0) } else { 1.0 };
+        *self.speed.lock() = speed;
+        self.engine.set_speed(speed);
+        self.lib.db.set_setting("speed", &speed.to_string());
+        self.emit_state();
     }
 
     pub fn emit_state(&self) {
@@ -276,6 +296,13 @@ impl Player {
         let Some(json) = self.lib.db.setting("session") else { return };
         let Ok(s) = serde_json::from_str::<Session>(&json) else { return };
         self.engine.set_volume(s.volume);
+        if let Some(speed) = self.lib.db.setting("speed").and_then(|v| v.parse().ok()) {
+            *self.speed.lock() = speed;
+            self.engine.set_speed(speed);
+        }
+        if let Some(boost) = self.lib.db.setting("boost").and_then(|v| v.parse().ok()) {
+            self.engine.set_boost(boost);
+        }
         let cur = s.queue.current;
         *self.queue.lock() = s.queue;
         if let Some(id) = cur {

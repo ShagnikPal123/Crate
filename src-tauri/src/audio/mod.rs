@@ -7,6 +7,7 @@ pub mod output;
 pub mod resample;
 pub mod source;
 pub mod spectrum;
+mod stretch;
 
 use crossbeam_channel::{bounded, unbounded, Receiver, RecvTimeoutError, Sender};
 use output::Shared;
@@ -18,6 +19,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use stretch::Stretcher;
 
 #[derive(Debug, Clone)]
 struct Boundary {
@@ -25,6 +27,8 @@ struct Boundary {
     id: i64,
     path: PathBuf,
     offset: f64,
+    /// Seconds of song per second of sound.
+    speed: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -42,6 +46,7 @@ enum Ctl {
     Load { id: i64, path: PathBuf, start: f64 },
     Seek(f64),
     Stop,
+    Speed(f64),
     /// The output now runs at this (rate, channels).
     Reconfigure(u32, usize),
 }
@@ -51,6 +56,7 @@ struct Inner {
     pushed: AtomicU64,
     ended: Mutex<Option<EndReason>>,
     format: Mutex<(u32, usize)>,
+    speed: Mutex<f64>,
 }
 
 pub struct Engine {
@@ -79,6 +85,7 @@ impl Engine {
             pushed: AtomicU64::new(0),
             ended: Mutex::new(None),
             format: Mutex::new((48000, 2)),
+            speed: Mutex::new(1.0),
         });
         let (ctl, rx) = unbounded();
         let ctl_change = ctl.clone();
@@ -138,8 +145,23 @@ impl Engine {
         self.shared.volume.store(v.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
     }
 
+    /// Plays louder than full volume, up to 3 times.
+    pub fn set_boost(&self, v: f32) {
+        let v = if v.is_finite() { v.clamp(1.0, 3.0) } else { 1.0 };
+        self.shared.boost.store(v.to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn boost(&self) -> f32 {
+        f32::from_bits(self.shared.boost.load(Ordering::Relaxed))
+    }
+
     pub fn volume(&self) -> f32 {
         f32::from_bits(self.shared.volume.load(Ordering::Relaxed))
+    }
+
+    /// Plays faster or slower at the same pitch. 1.0 leaves the sound untouched.
+    pub fn set_speed(&self, speed: f64) {
+        let _ = self.ctl.send(Ctl::Speed(speed.clamp(0.5, 2.0)));
     }
 
     pub fn sample_rate(&self) -> u32 {
@@ -156,7 +178,7 @@ impl Engine {
             b.pop_front();
         }
         let (track_id, position) = match b.front() {
-            Some(f) if f.start <= consumed => (Some(f.id), f.offset + (consumed - f.start) as f64 / per_sec),
+            Some(f) if f.start <= consumed => (Some(f.id), f.offset + (consumed - f.start) as f64 / per_sec * f.speed),
             Some(f) => (Some(f.id), f.offset),
             None => (None, 0.0),
         };
@@ -175,15 +197,17 @@ struct Current {
     id: i64,
     source: Box<dyn Source>,
     conv: Converter,
+    stretch: Option<Stretcher>,
 }
 
-fn open_current(id: i64, path: PathBuf, start: f64, fmt: (u32, usize)) -> Result<Current, String> {
+fn open_current(id: i64, path: PathBuf, start: f64, fmt: (u32, usize), speed: f64) -> Result<Current, String> {
     let mut source = source::open(&path, fmt.0)?;
     if start > 0.25 {
         let _ = source.seek(start);
     }
     let conv = Converter::new(source.sample_rate(), source.channels(), fmt.0, fmt.1);
-    Ok(Current { id, source, conv })
+    let stretch = (speed != 1.0).then(|| Stretcher::new(fmt.0, fmt.1, speed));
+    Ok(Current { id, source, conv, stretch })
 }
 
 struct Decoder {
@@ -194,6 +218,7 @@ struct Decoder {
     cur: Option<Current>,
     buf: Vec<f32>,
     raw: Vec<f32>,
+    converted: Vec<f32>,
     /// The current source hit its end; hand over once `buf` is fully pushed.
     eof: bool,
 }
@@ -222,9 +247,10 @@ impl Decoder {
     fn restart(&mut self, id: i64, path: PathBuf, start: f64) {
         self.reset();
         let fmt = *self.inner.format.lock();
+        let speed = *self.inner.speed.lock();
         let pushed = self.inner.pushed.load(Ordering::Acquire);
-        self.inner.boundaries.lock().push_back(Boundary { start: pushed, id, path: path.clone(), offset: start });
-        match open_current(id, path, start, fmt) {
+        self.inner.boundaries.lock().push_back(Boundary { start: pushed, id, path: path.clone(), offset: start, speed });
+        match open_current(id, path, start, fmt, speed) {
             Ok(c) => self.cur = Some(c),
             Err(error) => *self.inner.ended.lock() = Some(EndReason::Failed { id, error }),
         }
@@ -239,15 +265,17 @@ impl Decoder {
             .rev()
             .find(|x| x.start <= consumed)
             .or(b.front())
-            .map(|x| (x.id, x.path.clone(), x.offset + consumed.saturating_sub(x.start) as f64 / (rate as f64 * ch as f64)))
+            .map(|x| (x.id, x.path.clone(), x.offset + consumed.saturating_sub(x.start) as f64 / (rate as f64 * ch as f64) * x.speed))
     }
 
     fn handle(&mut self, mut cmds: Vec<Ctl>) {
         // Only the last load/stop matters when the user clicks quickly.
         if let Some(i) = cmds.iter().rposition(|c| matches!(c, Ctl::Load { .. } | Ctl::Stop)) {
             for skipped in cmds.drain(..i) {
-                if let Ctl::Reconfigure(rate, ch) = skipped {
-                    *self.inner.format.lock() = (rate, ch);
+                match skipped {
+                    Ctl::Reconfigure(rate, ch) => *self.inner.format.lock() = (rate, ch),
+                    Ctl::Speed(speed) => *self.inner.speed.lock() = speed,
+                    _ => {}
                 }
             }
         }
@@ -258,6 +286,15 @@ impl Decoder {
                 Ctl::Seek(secs) => {
                     if let Some((id, path, _)) = self.audible() {
                         self.restart(id, path, secs);
+                    }
+                }
+                Ctl::Speed(speed) => {
+                    let at = self.audible();
+                    *self.inner.speed.lock() = speed;
+                    // Once the queue has run out there is nothing to continue.
+                    let ended = self.inner.ended.lock().is_some();
+                    if let (Some((id, path, pos)), false) = (at, ended) {
+                        self.restart(id, path, pos);
                     }
                 }
                 Ctl::Reconfigure(rate, ch) => {
@@ -282,10 +319,11 @@ impl Decoder {
         match next {
             Some((id, path)) => {
                 let fmt = *self.inner.format.lock();
+                let speed = *self.inner.speed.lock();
                 let start = self.inner.pushed.load(Ordering::Acquire);
-                match open_current(id, path.clone(), 0.0, fmt) {
+                match open_current(id, path.clone(), 0.0, fmt, speed) {
                     Ok(n) => {
-                        self.inner.boundaries.lock().push_back(Boundary { start, id, path, offset: 0.0 });
+                        self.inner.boundaries.lock().push_back(Boundary { start, id, path, offset: 0.0, speed });
                         self.cur = Some(n);
                     }
                     Err(error) => *self.inner.ended.lock() = Some(EndReason::Failed { id, error }),
@@ -337,11 +375,19 @@ impl Decoder {
 
             let Some(c) = self.cur.as_mut() else { continue };
             self.raw.clear();
+            let out = if c.stretch.is_some() { &mut self.converted } else { &mut self.buf };
             match c.source.read(&mut self.raw) {
-                Ok(true) => c.conv.push(&self.raw, &mut self.buf),
+                Ok(true) => c.conv.push(&self.raw, out),
                 Ok(false) | Err(_) => {
-                    c.conv.flush(&mut self.buf);
+                    c.conv.flush(out);
                     self.eof = true;
+                }
+            }
+            if let Some(s) = c.stretch.as_mut() {
+                s.push(&self.converted, &mut self.buf);
+                self.converted.clear();
+                if self.eof {
+                    s.flush(&mut self.buf);
                 }
             }
         }
@@ -363,6 +409,7 @@ fn decode_loop(
         cur: None,
         buf: Vec::with_capacity(16384),
         raw: Vec::with_capacity(16384),
+        converted: Vec::new(),
         eof: false,
     }
     .run(rx);
@@ -468,6 +515,31 @@ mod device_tests {
         }
         engine.select_output(None).unwrap();
         assert_eq!(*engine.shared.output.lock(), default);
+        engine.stop();
+    }
+
+    /// Silent check on the real output: the song moves along at the chosen speed and keeps its place.
+    #[test]
+    #[ignore]
+    fn speed_changes() {
+        let file = lib().join("Lumen Fields").join("Night Drive (2023)").join("01 - Neon Avenue.flac");
+        let engine = Engine::new(None);
+        engine.set_volume(0.0);
+        engine.set_boost(9.0);
+        assert_eq!(engine.boost(), 3.0);
+        engine.load(1, file, 0.0, true);
+        wait_for(&engine, 3.0, |s| s.position > 0.3);
+        for speed in [1.5, 0.5, 1.0] {
+            let before = engine.status().position;
+            engine.set_speed(speed);
+            std::thread::sleep(Duration::from_millis(700));
+            let (a, t) = (engine.status().position, Instant::now());
+            assert!(a > before - 0.2 && a < before + 2.0, "lost its place at {speed}x: {before} -> {a}");
+            std::thread::sleep(Duration::from_millis(1500));
+            let real = (engine.status().position - a) / t.elapsed().as_secs_f64();
+            println!("{speed}x plays at {real:.2}x");
+            assert!((real - speed).abs() < 0.12, "{speed}x plays at {real}x");
+        }
         engine.stop();
     }
 }

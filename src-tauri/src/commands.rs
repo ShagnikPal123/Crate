@@ -127,6 +127,16 @@ pub fn set_volume(s: State<AppState>, volume: f32) {
 }
 
 #[tauri::command]
+pub fn set_speed(s: State<AppState>, speed: f64) {
+    s.player.set_speed(speed);
+}
+
+#[tauri::command]
+pub fn set_boost(s: State<AppState>, boost: f32) {
+    s.player.set_boost(boost);
+}
+
+#[tauri::command]
 pub fn set_muted(s: State<AppState>, muted: bool) {
     s.player.engine.shared.muted.store(muted, std::sync::atomic::Ordering::Relaxed);
     s.player.emit_state();
@@ -230,6 +240,20 @@ pub async fn get_lyrics(app: AppHandle, id: i64) -> R<Lyrics> {
     tauri::async_runtime::spawn_blocking(move || {
         let t = lib.db.track(id).map_err(e)?.ok_or("not found")?;
         Ok(crate::lyrics::get(&lib.db, &t, online))
+    })
+    .await
+    .map_err(e)?
+}
+
+/// What each line of a song's lyrics means in English, for lines in another script.
+#[tauri::command]
+pub async fn get_translation(app: AppHandle, id: i64) -> R<std::collections::HashMap<String, String>> {
+    use tauri::Manager;
+    let lib = app.state::<AppState>().lib.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let online = lib.db.setting("online_lookup").map(|v| v != "0").unwrap_or(true);
+        let t = lib.db.track(id).map_err(e)?.ok_or("not found")?;
+        Ok(crate::translate::get(&lib.db, &crate::lyrics::get(&lib.db, &t, online), online))
     })
     .await
     .map_err(e)?

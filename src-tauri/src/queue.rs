@@ -117,7 +117,8 @@ impl Queue {
         }
         if self.pos > 0 {
             self.pos -= 1;
-        } else if self.repeat == Repeat::All {
+        } else if self.repeat == Repeat::All && !self.shuffle {
+            // Shuffled, the end of the list would be a random song you have not heard yet.
             self.pos = self.order.len() - 1;
         }
         self.current = Some(self.context[self.order[self.pos]]);
@@ -271,6 +272,19 @@ mod tests {
         q.on_started(99);
         assert_eq!(q.current, Some(99));
         assert_eq!(q.advance(false), Some(2));
+    }
+
+    #[test]
+    fn back_never_jumps_to_a_random_song_when_shuffled() {
+        let mut q = Queue::default();
+        q.shuffle = true;
+        q.repeat = Repeat::All;
+        q.set_context((1..=20).collect(), 4, String::new());
+        assert_eq!(q.previous(), Some(5));
+        let second = q.advance(true);
+        q.advance(true);
+        assert_eq!(q.previous(), second);
+        assert_eq!(q.previous(), Some(5));
     }
 
     #[test]

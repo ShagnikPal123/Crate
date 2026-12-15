@@ -40,6 +40,36 @@ export function outputPicker(): MenuItem[] {
   ];
 }
 
+export const SPEEDS = [0.5, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
+
+/** Playback speeds, with a tick on the current one. */
+export function speedPicker(): MenuItem[] {
+  const now = store.player.speed;
+  return SPEEDS.map((s) => ({
+    label: s === 1 ? "Normal speed" : `${s}× ${s < 1 ? "slower" : "faster"}`,
+    icon: s === now ? "check" : undefined,
+    action: async () => {
+      await api.setSpeed(s);
+      store.toast(s === 1 ? "Playing at normal speed" : `Playing at ${s}× speed`);
+    },
+  }));
+}
+
+const BOOSTS = [1, 1.25, 1.5, 2, 2.5, 3];
+
+/** Volume boost, with a tick on the current one. */
+export function boostPicker(): MenuItem[] {
+  const now = store.player.boost;
+  return BOOSTS.map((b) => ({
+    label: b === 1 ? "No boost" : `${b * 100}% volume`,
+    icon: b === now ? "check" : undefined,
+    action: async () => {
+      await api.setBoost(b);
+      store.toast(b === 1 ? "Volume boost is off" : `Volume boosted to ${b * 100}%`);
+    },
+  }));
+}
+
 /** Opens a menu next to an element: below it, or above it in the lower half of the window, e.g. a ⋯ or + button. */
 export function openMenuAt(el: HTMLElement, items: MenuItem[]) {
   const r = el.getBoundingClientRect();

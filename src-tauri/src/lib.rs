@@ -7,6 +7,7 @@ mod media;
 mod player;
 mod queue;
 mod suggest;
+mod translate;
 
 use crossbeam_channel::Sender;
 use library::{Library, ScanJob, Watcher};
@@ -60,7 +61,7 @@ pub fn toggle_mini(app: &AppHandle) {
     let built = WebviewWindowBuilder::new(app, "mini", WebviewUrl::App("index.html".into()))
         .initialization_script("window.__CRATE_MINI__ = true;")
         .title("Crate Mini Player")
-        .inner_size(400.0, 112.0)
+        .inner_size(420.0, 136.0)
         .resizable(false)
         .decorations(false)
         .always_on_top(true)
@@ -282,6 +283,9 @@ pub fn run() {
             commands::add_to_playlist,
             commands::set_playlist_tracks,
             commands::get_lyrics,
+            commands::get_translation,
+            commands::set_speed,
+            commands::set_boost,
             commands::get_home,
             commands::get_radio,
             commands::get_settings,

@@ -38,6 +38,7 @@
   const tray = $derived(store.settings.close_to_tray === "1");
   const theme = $derived(store.settings.theme ?? "system");
   const motion = $derived(store.settings.motion ?? "system");
+  const translation = $derived(store.settings.lyrics_translation ?? "below");
 </script>
 
 <div class="view-pad settings">
@@ -119,6 +120,23 @@
       {#each [["system", "Match Windows"], ["on", "On"], ["off", "Off"]] as [k, l]}
         <button role="radio" aria-checked={motion === k} class:on={motion === k} onclick={() => set("motion", k)}>{l}</button>
       {/each}
+    </div>
+  </section>
+
+  <section>
+    <h2>Lyrics</h2>
+    <div class="label" id="tr-label">Translate lyrics to English</div>
+    <p class="desc">For songs in another alphabet, such as Korean or Japanese. Only the lyrics are sent, to the free MyMemory service.</p>
+    <div class="seg" role="radiogroup" aria-labelledby="tr-label">
+      {#each [["below", "Below"], ["beside", "Beside"], ["first", "Translation first"], ["off", "Off"]] as [k, l]}
+        <button role="radio" aria-checked={translation === k} class:on={translation === k} onclick={() => set("lyrics_translation", k)}>{l}</button>
+      {/each}
+    </div>
+    <div class="sample" aria-hidden="true">
+      {#if translation === "below"}안녕하세요<small>Hello</small>
+      {:else if translation === "beside"}안녕하세요 <span>(Hello)</span>
+      {:else if translation === "first"}Hello <span>(안녕하세요)</span>
+      {:else}안녕하세요{/if}
     </div>
   </section>
 
@@ -313,6 +331,22 @@
   }
   input[role="switch"]:checked::after {
     transform: translateX(16px);
+  }
+  .sample {
+    margin-top: 12px;
+    padding: 12px 16px;
+    border-radius: var(--radius-m);
+    background: var(--bg-2);
+    font: 700 17px/1.3 var(--font-display);
+  }
+  .sample small,
+  .sample span {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text-2);
+  }
+  .sample small {
+    display: block;
   }
   .motion {
     margin-top: 16px;

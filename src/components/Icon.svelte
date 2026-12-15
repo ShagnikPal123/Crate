@@ -36,6 +36,8 @@
     vol1: "M4 9.5h3.5L12 5.5v13l-4.5-4H4zM15.5 9.5a3.5 3.5 0 0 1 0 5",
     vol2: "M4 9.5h3.5L12 5.5v13l-4.5-4H4zM15.5 9.5a3.5 3.5 0 0 1 0 5M18 7a7 7 0 0 1 0 10",
     speaker: "M7 3.5h10a1 1 0 0 1 1 1v15a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1v-15a1 1 0 0 1 1-1zM12 17.3a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM12 7.4h.01",
+    boost: "M13.2 3 5.5 13.4h5.2L9.8 21l8.2-11h-5.4z",
+    speed: "M4.9 18.2a9 9 0 1 1 14.2 0M12 13.2l3.8-4.4M12 14.4a1.2 1.2 0 1 0 0-2.4 1.2 1.2 0 0 0 0 2.4z",
     headphones: "M4 15.5V12a8 8 0 0 1 16 0v3.5M4 14.5h2.2a1 1 0 0 1 1 1v3.7a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1zM20 14.5h-2.2a1 1 0 0 0-1 1v3.7a1 1 0 0 0 1 1H19a1 1 0 0 0 1-1z",
     wave: "M3 12h2M7 8v8M11 4v16M15 7v10M19 10v4M21 12h0",
     reveal: "M14 4h6v6M20 4l-8.5 8.5M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5",
@@ -72,6 +74,7 @@
   <path d={FILL[name] ?? STROKE[name] ?? ""} />
   {#if name === "repeat-one"}
     <path d={STROKE.repeat} />
-    <text x="12" y="14.6" font-size="7.5" font-weight="700" text-anchor="middle" fill="currentColor" stroke="none">1</text>
+    <circle cx="18.5" cy="6" r="6" fill="currentColor" stroke="none" />
+    <path d="M17 4.6 18.9 3.3v5.6" stroke="var(--bg-1)" stroke-width="1.9" />
   {/if}
 </svg>

@@ -73,7 +73,7 @@ class Store {
   loaded = $state(false);
 
   player = $state<PlayerState>({
-    trackId: null, position: 0, duration: 0, playing: false, volume: 0.8, muted: false, shuffle: false, repeat: "off",
+    trackId: null, position: 0, duration: 0, playing: false, volume: 0.8, muted: false, shuffle: false, repeat: "off", speed: 1, boost: 1,
   });
   /** performance.now() when `player.position` was last received, for smooth interpolation. */
   positionAt = $state(0);
@@ -82,7 +82,7 @@ class Store {
   livePos = $derived(
     Math.min(
       this.player.duration || Number.MAX_VALUE,
-      this.player.position + (this.player.playing ? Math.max(0, this.now - this.positionAt) / 1000 : 0),
+      this.player.position + (this.player.playing ? (Math.max(0, this.now - this.positionAt) / 1000) * (this.player.speed || 1) : 0),
     ),
   );
   queue = $state.raw<QueueView>({ current: null, contextName: "", upcoming: [] });
@@ -222,6 +222,21 @@ class Store {
     this.playlists = await api.playlists();
   }
 
+  seek(seconds: number) {
+    this.player.position = seconds;
+    this.positionAt = performance.now();
+    api.seek(seconds);
+  }
+  toggleShuffle() {
+    this.toast(this.player.shuffle ? "Shuffle is off" : "Shuffle is on");
+    api.setShuffle(!this.player.shuffle);
+  }
+  cycleRepeat() {
+    const next = ({ off: "all", all: "one", one: "off" } as const)[this.player.repeat];
+    this.toast(REPEAT_LABEL[next]);
+    api.setRepeat(next);
+  }
+
   toast(text: string, kind: "info" | "error" = "info") {
     const id = Math.random();
     this.toasts = [...this.toasts, { id, text, kind }];
@@ -333,6 +348,8 @@ class Store {
     this.positionAt = performance.now();
   }
 }
+
+export const REPEAT_LABEL = { off: "Repeat is off", all: "Repeating the whole list", one: "Repeating this song" };
 
 export function applyTheme(theme: string | undefined) {
   const t = theme === "light" || theme === "dark" ? theme : "system";

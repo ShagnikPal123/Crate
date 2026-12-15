@@ -38,6 +38,10 @@ export interface PlayerState {
   muted: boolean;
   shuffle: boolean;
   repeat: Repeat;
+  /** 1 is normal. The pitch stays the same. */
+  speed: number;
+  /** 1 is normal, 3 is 300%. */
+  boost: number;
 }
 export interface Upcoming { id: number; fromUser: boolean }
 export interface QueueView { current: number | null; contextName: string; upcoming: Upcoming[] }
@@ -101,6 +105,9 @@ export const api = {
   addToPlaylist: (id: number, ids: number[]) => invoke<void>("add_to_playlist", { id, ids }),
   setPlaylistTracks: (id: number, ids: number[]) => invoke<void>("set_playlist_tracks", { id, ids }),
 
+  setBoost: (boost: number) => invoke<void>("set_boost", { boost }),
+  setSpeed: (speed: number) => invoke<void>("set_speed", { speed }),
+  translation: (id: number) => invoke<Record<string, string>>("get_translation", { id }),
   lyrics: (id: number) => invoke<Lyrics>("get_lyrics", { id }),
   home: () => invoke<Section[]>("get_home"),
   radio: (id: number) => invoke<number[]>("get_radio", { id }),

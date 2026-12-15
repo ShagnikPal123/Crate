@@ -11,6 +11,8 @@
   // ---------- lyrics ----------
   let lyrics = $state<Lyrics | null>(null);
   let loadingFor = $state<number | null>(null);
+  let meanings = $state<Record<string, string>>({});
+  const placing = $derived(store.settings.lyrics_translation ?? "below");
   let lyricsEl = $state<HTMLDivElement>();
   let userScrolledAt = 0;
 
@@ -20,9 +22,20 @@
     if (loadingFor === id) return;
     loadingFor = id;
     lyrics = null;
+    meanings = {};
     api.lyrics(id).then((l) => {
       if (store.player.trackId === id) lyrics = l;
     });
+  });
+
+  let meaningsFor: Lyrics | null = null;
+  $effect(() => {
+    const id = store.player.trackId;
+    if (id == null || !lyrics || placing === "off" || meaningsFor === lyrics) return;
+    meaningsFor = lyrics;
+    api.translation(id).then((m) => {
+      if (store.player.trackId === id) meanings = m;
+    }, () => {});
   });
 
   const activeLine = $derived.by(() => {
@@ -56,6 +69,14 @@
   const userItems = $derived(store.queue.upcoming.map((u, i) => ({ ...u, i })).filter((u) => u.fromUser));
   const ctxItems = $derived(store.queue.upcoming.map((u, i) => ({ ...u, i })).filter((u) => !u.fromUser));
 </script>
+
+{#snippet words(text: string)}
+  {@const meaning = placing === "off" ? undefined : meanings[text.trim()]}
+  {#if !meaning}{text || "♪"}
+  {:else if placing === "beside"}{text} <span class="meaning">({meaning})</span>
+  {:else if placing === "first"}{meaning} <span class="meaning">({text})</span>
+  {:else}{text}<span class="meaning under">{meaning}</span>{/if}
+{/snippet}
 
 {#snippet qrow(id: number, index: number)}
   {@const t = store.byId.get(id)}
@@ -141,12 +162,12 @@
             onclick={() => { api.seek(line.time); store.player.position = line.time; store.positionAt = performance.now(); userScrolledAt = 0; }}
             title={time(line.time)}
           >
-            {line.text || "♪"}
+            {@render words(line.text)}
           </button>
         {/each}
         <div class="pad"></div>
       {:else if lyrics.plain}
-        <div class="plain">{lyrics.plain}</div>
+        <div class="plain">{#each lyrics.plain.split("\n") as line}<div>{#if line.trim()}{@render words(line)}{:else}&nbsp;{/if}</div>{/each}</div>
       {:else if lyrics.source === "instrumental"}
         <p class="empty">♪ Instrumental</p>
       {:else}
@@ -156,7 +177,7 @@
         </p>
       {/if}
       {#if lyrics?.source && lyrics.source !== "instrumental"}
-        <p class="source">Lyrics from {lyrics.source === "lrclib" ? "LRCLIB" : lyrics.source === "file" ? "a .lrc file" : "the song file"}</p>
+        <p class="source">Lyrics from {lyrics.source === "lrclib" ? "LRCLIB" : lyrics.source === "file" ? "a .lrc file" : "the song file"}{Object.keys(meanings).length && placing !== "off" ? ". Translated by MyMemory, so some lines may be off." : ""}</p>
       {/if}
     </div>
   {/if}
@@ -291,6 +312,16 @@
   .big .line {
     font-size: clamp(20px, 3.8cqw, 30px);
     padding: 8px 0;
+  }
+  .meaning {
+    font-size: 0.72em;
+    font-weight: 500;
+    letter-spacing: 0;
+    opacity: 0.82;
+  }
+  .meaning.under {
+    display: block;
+    margin-top: 2px;
   }
   .line.past {
     color: color-mix(in srgb, var(--text-1) 55%, transparent);

@@ -15,6 +15,8 @@ use std::time::Duration;
 pub struct Shared {
     pub paused: AtomicBool,
     pub volume: AtomicU32,
+    /// Extra loudness on top of the volume, 1.0 to 3.0.
+    pub boost: AtomicU32,
     pub muted: AtomicBool,
     /// Samples (not frames) taken from the ring, including flushed ones.
     pub consumed: AtomicU64,
@@ -32,6 +34,7 @@ impl Default for Shared {
         Self {
             paused: AtomicBool::new(true),
             volume: AtomicU32::new(0.8f32.to_bits()),
+            boost: AtomicU32::new(1.0f32.to_bits()),
             muted: AtomicBool::new(false),
             consumed: AtomicU64::new(0),
             flush: AtomicBool::new(false),
@@ -44,11 +47,37 @@ impl Default for Shared {
     }
 }
 
+/// Turns loud moments down just enough to fit, so boosted music gets louder without crackling.
+/// Anything that already fits passes through untouched.
+struct Limiter {
+    gain: f32,
+    release: f32,
+}
+
+impl Limiter {
+    fn new(rate: u32) -> Self {
+        // Back to normal over about 0.2 seconds.
+        Self { gain: 1.0, release: 1.0 - (-1.0 / (rate as f32 * 0.2)).exp() }
+    }
+
+    fn process(&mut self, frame: &mut [f32]) {
+        let peak = frame.iter().fold(0.0f32, |p, s| p.max(s.abs()));
+        self.gain += (1.0 - self.gain) * self.release;
+        if peak * self.gain > 1.0 {
+            self.gain = 1.0 / peak;
+        }
+        if self.gain < 0.9999 {
+            frame.iter_mut().for_each(|s| *s = (*s * self.gain).clamp(-1.0, 1.0));
+        }
+    }
+}
+
 pub type Consumer = Arc<Mutex<rtrb::Consumer<f32>>>;
 
 struct CallbackState {
     gain: f32,
     vol: f32,
+    limit: Limiter,
     eq: EqProcessor,
     scratch: Vec<f32>,
 }
@@ -78,7 +107,7 @@ fn fill(shared: &Shared, consumer: &Consumer, st: &mut CallbackState, out: &mut 
         0.0
     } else {
         let v = f32::from_bits(shared.volume.load(Ordering::Relaxed));
-        v * v
+        v * v * f32::from_bits(shared.boost.load(Ordering::Relaxed))
     };
     let frames = out.len() / channels;
     let avail = cons.slots().min(out.len()) / channels * channels;
@@ -101,9 +130,9 @@ fn fill(shared: &Shared, consumer: &Consumer, st: &mut CallbackState, out: &mut 
         st.gain = if st.gain < target { (st.gain + step).min(1.0) } else { (st.gain - step).max(0.0) };
         st.vol += (want_vol - st.vol) * 0.002;
         let g = st.gain * st.vol;
-        for c in 0..channels {
-            out[f * channels + c] *= g;
-        }
+        let frame = &mut out[f * channels..(f + 1) * channels];
+        frame.iter_mut().for_each(|s| *s *= g);
+        st.limit.process(frame);
     }
     shared.analysis.push(out, channels);
 }
@@ -124,6 +153,7 @@ where
     let mut st = CallbackState {
         gain: 0.0,
         vol: { let v = f32::from_bits(shared.volume.load(Ordering::Relaxed)); v * v },
+        limit: Limiter::new(rate),
         eq: EqProcessor::new(rate, channels),
         scratch: Vec::new(),
     };
@@ -346,7 +376,32 @@ fn drain(shared: &Shared, consumer: &Consumer) {
 
 #[cfg(test)]
 mod tests {
-    use super::unique_label;
+    use super::{unique_label, Limiter};
+
+    fn tone(level: f32) -> Vec<f32> {
+        (0..48000).map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / 48000.0).sin() * level).collect()
+    }
+    fn limited(level: f32) -> Vec<f32> {
+        let mut l = Limiter::new(48000);
+        let mut t = tone(level);
+        t.chunks_mut(1).for_each(|f| l.process(f));
+        t
+    }
+
+    #[test]
+    fn limiter_leaves_normal_sound_alone() {
+        assert_eq!(limited(0.99), tone(0.99));
+    }
+
+    #[test]
+    fn limiter_stops_boosted_sound_from_clipping() {
+        let out = limited(3.0);
+        assert!(out.iter().all(|s| s.abs() <= 1.0));
+        // Once settled it is still a clean tone, not a squared-off one: it spends little time at the top.
+        let end = &out[24000..];
+        let flat = end.iter().filter(|s| s.abs() > 0.97).count() as f32 / end.len() as f32;
+        assert!(flat < 0.2, "{flat} of the sound is flattened");
+    }
 
     #[test]
     fn identical_outputs_get_distinct_labels() {

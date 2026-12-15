@@ -122,6 +122,7 @@ CREATE INDEX IF NOT EXISTS pt_playlist ON playlist_tracks(playlist_id, position)
 CREATE TABLE IF NOT EXISTS plays(track_id INTEGER NOT NULL, played_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS plays_track ON plays(track_id);
 CREATE TABLE IF NOT EXISTS lyrics_cache(track_id INTEGER PRIMARY KEY, synced TEXT, plain TEXT, source TEXT NOT NULL, fetched_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS translations(text TEXT PRIMARY KEY, meaning TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS mb_cache(key TEXT PRIMARY KEY, value TEXT, fetched_at INTEGER NOT NULL);
 "#;
@@ -372,6 +373,14 @@ impl Db {
             "INSERT OR REPLACE INTO lyrics_cache(track_id, synced, plain, source, fetched_at) VALUES(?1,?2,?3,?4,?5)",
             params![id, synced, plain, source, now()],
         );
+    }
+
+    pub fn translation(&self, text: &str) -> Option<String> {
+        self.conn.lock().query_row("SELECT meaning FROM translations WHERE text = ?1", [text], |r| r.get(0)).ok()
+    }
+
+    pub fn translation_put(&self, text: &str, meaning: &str) {
+        let _ = self.conn.lock().execute("INSERT OR REPLACE INTO translations(text, meaning) VALUES(?1,?2)", params![text, meaning]);
     }
 
     // ---------- playlists ----------
