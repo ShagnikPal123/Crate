@@ -28,7 +28,7 @@
         <button role="tab" aria-selected={mode === "bars"} class:on={mode === "bars"} onclick={() => (mode = "bars")}><Icon name="eq" size={16} /> Spectrum</button>
         <button role="tab" aria-selected={mode === "wave"} class:on={mode === "wave"} onclick={() => (mode = "wave")}><Icon name="wave" size={16} /> Waveform</button>
       </div>
-      <div class="stage" style:--viz={t.color ?? "#ff7a5c"}>
+      <div class="stage">
         {#if mode === "lyrics"}
           <RightPanel big />
         {:else}
